@@ -147,6 +147,12 @@ OPENAI_HOSTS = (
     # naming the host keeps a bare ``https://eu.api.flex.ai`` from being read as
     # an Anthropic endpoint by a future heuristic. See :mod:`zimzilla.flex`.
     "eu.api.flex.ai",
+    # TryFlama's gateway. Its base is ``/v1``, so the path rule would already
+    # resolve it — naming the host keeps a bare ``https://ai.tryflama.com`` from
+    # being read as an Anthropic endpoint by a future heuristic. The Messages
+    # surface exists there and does not carry tools (measured), so the OpenAI
+    # one is the route this harness drives. See :mod:`zimzilla.tryflama`.
+    "ai.tryflama.com",
     # Gemini's OpenAI-compatible surface. Its base is ``/v1beta/openai``, not
     # ``/v1``, so the path rule below would append a second path and 404. See
     # :mod:`zimzilla.gemini`.

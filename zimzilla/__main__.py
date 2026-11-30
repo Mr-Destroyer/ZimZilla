@@ -21,6 +21,7 @@ from . import session as session_mod
 from . import tokenharbour as th_mod
 from . import crownllm as cl_mod
 from . import kenari as kn_mod
+from . import tryflama as tf_mod
 from . import numes as nm_mod
 from . import respan as rp_mod
 from . import unrestricted as unr_mod
@@ -303,6 +304,7 @@ def main(argv: list[str] | None = None) -> int:
                        ("unorouter", uno_mod), ("unrestricted", unr_mod),
                        ("respan", rp_mod), ("numes", nm_mod),
                        ("crownllm", cl_mod), ("kenari", kn_mod),
+                       ("tryflama", tf_mod),
                        ("antseed", as_mod),
                        ("aihubmix", ah_mod), ("beatapi", bp_mod),
                        ("moonmath", mm_mod), ("coarena", co_mod)):

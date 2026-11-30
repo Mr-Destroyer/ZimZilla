@@ -357,6 +357,9 @@ _CREDENTIAL_PROFILES = (
     # key is the operator's own, written by /inferbase-api-setup.
     ("inferbase", "Inferbase", "ANTHROPIC_AUTH_TOKEN"),
     ("iteracompute", "IteraCompute", "ANTHROPIC_AUTH_TOKEN"),
+    # Direct-only, like NVIDIA and InferX: reached over Chat Completions with no
+    # proxy, and the key is the operator's own. /tryflama-api-setup writes it.
+    ("tryflama", "TryFlama", "TRYFLAMA_API_KEY"),
     ("ldxhub", "LDXHub", "LDXHUB_API_KEY"),
     ("shodan", "Shodan", "SHODAN_API_KEY"),
 )

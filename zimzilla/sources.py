@@ -218,6 +218,22 @@ TOKENJUICE_DIRECT = DirectRoute(
 #: there is no proxy name to translate. See :mod:`zimzilla.nvidia`.
 NVIDIA_DIRECT = DirectRoute(base_url="https://integrate.api.nvidia.com/v1")
 
+#: TryFlama's route, declared rather than read from a proxy config.
+#:
+#: ``ai.tryflama.com/v1`` speaks Chat Completions itself, so — like Token Juice
+#: and NVIDIA — there is no LiteLLM hop and nothing to start. The alias map is
+#: empty on purpose: the catalogue's ids are already the ids that go on the
+#: wire (``deepseek-v4.1-flash-free``, ``gemma-4-26b-a4b-it:free``), so there is
+#: no proxy name to translate.
+#:
+#: Chat Completions rather than Messages is a measurement, not a preference:
+#: the same tool-using request answered ``finish_reason: "tool_calls"`` with a
+#: parsed ``function.arguments`` on ``/v1/chat/completions``, while
+#: ``/v1/messages`` answered 200 with prose saying it had no tools. The
+#: Anthropic-shaped surface exists here and does not carry tools, so the route
+#: this harness drives is the OpenAI one. See :mod:`zimzilla.tryflama`.
+TRYFLAMA_DIRECT = DirectRoute(base_url="https://ai.tryflama.com/v1")
+
 
 #: wandb's route, declared rather than read from a proxy config.
 #:
@@ -347,7 +363,7 @@ DEEPAI_DIRECT = DirectRoute(
 #: where they go.
 DIRECT_ONLY: frozenset[str] = frozenset({"logfare", "tokenjuice", "nvidia", "wandb",
                                          "inferx", "inferbase", "flex", "gemini",
-                                         "deepai"})
+                                         "deepai", "tryflama"})
 
 #: Declared routes for the direct-only sources, keyed like ``MODELS_BY_KEY``.
 DECLARED_ROUTES: dict[str, DirectRoute] = {
@@ -360,6 +376,7 @@ DECLARED_ROUTES: dict[str, DirectRoute] = {
     "flex": FLEX_DIRECT,
     "gemini": GEMINI_DIRECT,
     "deepai": DEEPAI_DIRECT,
+    "tryflama": TRYFLAMA_DIRECT,
 }
 
 
@@ -747,6 +764,24 @@ DEEPAI_MODELS: tuple[str, ...] = (
     "deepai/claude-fable-5-2",
 )
 
+#: TryFlama's declared fallback — the free ids, best first. The live catalogue
+#: is authoritative and replaces this as soon as the switch or a warm-up runs;
+#: this is what a cold cache offers, and it is ordered by what actually answered
+#: when the free tier was probed on 2026-11-30 rather than by catalogue order.
+TRYFLAMA_MODELS: tuple[str, ...] = (
+    "deepseek-v4.1-flash-free",
+    "deepseek-v4.1-flash-1017-free",
+    "nemotron-3.5-lightning:free",
+    "particle-1:free",
+    "north-mini-code:free",
+    "dots-3-note-preview:free",
+    "ernie-5.5-flash-preview:free",
+    "nemotron-3-ultra-550b-a55b:free",
+    "nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "gemma-4-26b-a4b-it:free",
+    "gemma-4-31b-it:free",
+)
+
 MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "logfare": LOGFARE_MODELS,
     "tokenjuice": TOKENJUICE_MODELS,
@@ -760,6 +795,7 @@ MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "inferbase": INFERBASE_MODELS,
     "flex": FLEX_MODELS,
     "deepai": DEEPAI_MODELS,
+    "tryflama": TRYFLAMA_MODELS,
 }
 
 
@@ -887,6 +923,15 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
         if key == "deepai":
             from . import deepcode as deepai_mod
             cached = deepai_mod.cached_ids()
+            return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
+        if key == "tryflama":
+            # Same shape as DeepAI's, one reason over: the catalogue is
+            # key-gated, so the generic probe (which sends no credential) would
+            # answer 401 and warm nothing. The module's own cache is filled by
+            # the switch and by /tryflama-models, and it is filtered to the
+            # free, tools-capable ids — which is what `/model` must offer.
+            from . import tryflama as tf_mod
+            cached = tf_mod.cached_ids()
             return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
         from . import openai_compat as oa_mod
         probed = oa_mod.cached_ids(DECLARED_ROUTES[key].base_url)
@@ -1030,6 +1075,9 @@ def catalog_models(key: str) -> list | None:
     if key == "coarena":
         from . import coarena as co_mod
         return co_mod.cached_models()
+    if key == "tryflama":
+        from . import tryflama as tf_mod
+        return tf_mod.cached_models()
     return None
 
 
@@ -1161,6 +1209,22 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
         # would fall through to the estimate table, which has never heard of
         # these ids, and bill a free model at DEFAULT_PRICE ($1/$3).
         return (0.0, 0.0)
+    if key == "tryflama":
+        # The catalogue publishes no price at all — there is no ``pricing``
+        # object on any entry — so "free" is read from the id and the name, and
+        # a free id is (0, 0) warm or cold. A cold cache must not fall through
+        # to the estimate table either: the default model is a free one, and
+        # billing it at DEFAULT_PRICE ($1/$3) is the exact discrepancy this
+        # function exists to prevent. A *paid* id answers None, which is the
+        # honest answer for a model nothing here can price.
+        cached = catalog_models(key)
+        if not cached:
+            return (0.0, 0.0)
+        from . import tryflama as tf_mod
+        found = tf_mod.model_for(model, cached)
+        if found is None:
+            return None
+        return (0.0, 0.0) if found.free else None
     if key == "unrestricted":
         # NOT the NVIDIA case: this catalogue publishes real dollars per million
         # tokens, so a warm cache prices a model exactly and must be believed
@@ -1384,6 +1448,14 @@ def _profile_candidates(key: str) -> list[Path]:
         return [
             ZIMZILLA_HOME / "gemini" / "source",
         ]
+    if key == "tryflama":
+        # No credential ships, and none could: a TryFlama key is the operator's
+        # own. Until /tryflama-api-setup writes this file the source is not
+        # discovered, which is what makes /zim-tryflama name the setup command
+        # instead of failing at request time.
+        return [
+            ZIMZILLA_HOME / "tryflama" / "source",
+        ]
     if key == "flex":
         # The one source whose profile is NOT a credential: the playground
         # authenticates nothing, so this file records the route and the model.
@@ -1506,6 +1578,12 @@ def discover() -> dict[str, Source]:
     deepai = _build("deepai", "DeepAI Code", 0, "deepai/glm-5.3-flash")
     if deepai:
         found["deepai"] = deepai
+    # And TryFlama: direct-only, and — like InferX and Gemini — its catalogue is
+    # key-gated, so without a profile there is nothing to list and the route is
+    # absent until /tryflama-api-setup has run.
+    tryflama = _build("tryflama", "TryFlama", 0, "deepseek-v4.1-flash-free")
+    if tryflama:
+        found["tryflama"] = tryflama
     return found
 
 
@@ -1549,7 +1627,7 @@ def switchable(exclude: str | None = None) -> list[str]:
                 "coarena",
                 "infronai",
                 "iteracompute", "antseed", "nvidia", "tokenjuice", "logfare",
-                "wandb", "inferx", "inferbase", "flex"):
+                "wandb", "inferx", "inferbase", "flex", "tryflama"):
         if key == exclude or key in UNDER_CONSTRUCTION:
             continue
         if key in found:
@@ -1599,6 +1677,7 @@ def _gateway_module(key: str):
     from . import numes as nm_mod
     from . import crownllm as cl_mod
     from . import kenari as kn_mod
+    from . import tryflama as tf_mod
     from . import wandb as wb_mod
     return {
         "openrouter": or_mod, "unorouter": uno_mod, "aihubmix": ah_mod,
@@ -1607,7 +1686,7 @@ def _gateway_module(key: str):
         "wandb": wb_mod, "inferx": ix_mod, "inferbase": ib_mod,
         "flex": flex_mod, "gemini": gm_mod, "unrestricted": unr_mod,
         "respan": rp_mod, "numes": nm_mod, "crownllm": cl_mod,
-        "kenari": kn_mod,
+        "kenari": kn_mod, "tryflama": tf_mod,
     }.get(key)
 
 
@@ -1673,7 +1752,8 @@ def _state_file() -> Path:
 BUILTIN_KEYS = frozenset({"tokenharbour", "openrouter", "unorouter", "antseed",
                           "aihubmix", "beatapi", "moonmath", "coarena", "wandb",
                           "inferx", "inferbase", "flex", "unrestricted",
-                          "respan", "numes", "crownllm", "kenari"})
+                          "respan", "numes", "crownllm", "kenari",
+                          "tryflama"})
 
 
 def current_key() -> str | None:
@@ -1742,6 +1822,7 @@ def active_key(base_url: str) -> str | None:
     from . import crownllm as cl_mod
     from . import kenari as kn_mod
     from . import deepcode as deepai_mod
+    from . import tryflama as tf_mod
     from . import wandb as wb_mod
     if th_mod.is_tokenharbour(base_url):
         return "tokenharbour"
@@ -1820,6 +1901,11 @@ def active_key(base_url: str) -> str | None:
     # environment profile has no file for discover() to find.
     if deepai_mod.is_deepai(base_url):
         return "deepai"
+    # And TryFlama, reached directly and identified by host for the same
+    # reason: there is no port to match on, and a session launched from an
+    # environment profile has no file for discover() to find.
+    if tf_mod.is_tryflama(base_url):
+        return "tryflama"
     # Checked before the port match, and by port rather than by name: the buyer
     # hands out a plain http://localhost:8377 with no "antseed" in it, and the
     # regex below would otherwise find port 8377, miss it in source_for_port()

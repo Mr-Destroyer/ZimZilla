@@ -42,6 +42,7 @@ from .. import deepcode as deepcode_mod
 from .. import discord_rpc as discord_mod
 from .. import crownllm as cl_mod
 from .. import kenari as kn_mod
+from .. import tryflama as tf_mod
 from .. import antseed as as_mod
 from .. import effort as effort_mod
 from .. import flex as flex_mod
@@ -914,6 +915,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/zim-numes", "switch upstream to Numes (hosted, free models only)"),
         ("/zim-crownllm", "switch upstream to CrowLLM (hosted, free models only)"),
         ("/zim-kenari", "switch upstream to Kenari (hosted, free models only)"),
+        ("/zim-tryflama", "switch upstream to TryFlama (direct, free models only)"),
         ("/zim-aihubmix", "switch upstream to AIHubMix (hosted, free models)"),
         ("/zim-beatapi", "switch upstream to BeatAPI (hosted, free models)"),
         ("/zim-coarena", "switch upstream to Coarena (hosted, free Model API)"),
@@ -953,6 +955,8 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/crownllm-models", "the live catalog — only :free models"),
         ("/kenari-api-setup [key]", "store your Kenari key — free models only"),
         ("/kenari-models", "the live catalog — pricing.free models"),
+        ("/tryflama-api-setup [key]", "store your TryFlama key — free models only"),
+        ("/tryflama-models", "the live catalog — free ids, tools-capable first"),
         ("/aihubmix-api-setup [key]", "store your AIHubMix API key (optional)"),
         ("/aihubmix-models", "the live free catalog — what is free and usable"),
         ("/beatapi-api-setup [key]", "store your BeatAPI API key (optional)"),
@@ -1640,6 +1644,12 @@ class ZimZillaApp(App):
             self._warm_moonmath_catalog()
         elif sources_mod.active_key(self.cfg.base_url) == "coarena":
             self._warm_coarena_catalog()
+        # And TryFlama's, on the same terms as InferX's: the catalogue is
+        # key-gated, so a cold cache offers the declared free fallback and this
+        # is the cheapest read that says whether the key on disk is still
+        # accepted — the Models route answers 401 without one.
+        elif sources_mod.active_key(self.cfg.base_url) == "tryflama":
+            self._warm_tryflama_catalog()
         # Connect any configured MCP servers. Off the UI thread: a stdio server
         # is a child process that has to start and answer a handshake, and a
         # slow one must not hold up the prompt. The tools join the tool set as
@@ -2924,6 +2934,9 @@ class ZimZillaApp(App):
         # The suite owns its own agent and proxy; it can open mid-turn.
         "zimsuite",
         "kenari-api-setup", "kenari-models", "zim-kenari",
+        # TryFlama's three, on the same terms: a mode-600 write, a catalogue
+        # read, and a client rebuild. None of them starts a turn.
+        "tryflama-api-setup", "tryflama-models", "zim-tryflama",
         "aihubmix-api-setup", "aihubmix-models", "zim-aihubmix",
         "beatapi-api-setup", "beatapi-models", "zim-beatapi",
         "coarena-api-setup", "coarena-models", "zim-coarena",
@@ -3107,6 +3120,9 @@ class ZimZillaApp(App):
             "zim-kenari": lambda a: self._cmd_zim_gateway("kenari"),
             "kenari-api-setup": lambda a: self._cmd_gateway_key("kenari", a),
             "kenari-models": lambda a: self._cmd_models(["kenari"]),
+            "zim-tryflama": lambda a: self._cmd_zim_source("tryflama", a),
+            "tryflama-api-setup": lambda a: self._cmd_gateway_key("tryflama", a),
+            "tryflama-models": lambda a: self._cmd_models(["tryflama"]),
             "zim-aihubmix": lambda a: self._cmd_zim_gateway("aihubmix"),
             "aihubmix-api-setup": lambda a: self._cmd_gateway_key("aihubmix", a),
             "aihubmix-models": lambda a: self._cmd_models(["aihubmix"]),
@@ -3418,6 +3434,12 @@ class ZimZillaApp(App):
                       if active == "crownllm" else None)
         kn_catalog = (kn_mod.cached_free_models()
                       if active == "kenari" else None)
+        # TryFlama's is fetched too, and is the one catalogue here that
+        # publishes a window, an output ceiling AND a tool flag per entry — so
+        # it is what makes /model size a turn correctly and say "no tools"
+        # rather than offering a model that cannot drive the loop.
+        tf_catalog = (tf_mod.cached_free_models()
+                      if active == "tryflama" else None)
         # AIHubMix's is fetched too. Read once here for the same reason as the
         # others: the fetch is the slow part and this is a render.
         ah_catalog = (ah_mod.cached_models()
@@ -3509,7 +3531,17 @@ class ZimZillaApp(App):
                         if _m.id == m and _m.free:
                             shown = _m.pin() or m
                             break
-                t.append(f"  {mark} {shown:<26}", style=style)
+                # Pad to a column, but never truncate: the id is what the
+                # operator retypes into `/model <name>`, so cutting it short
+                # would hand them a name that does not exist. An id longer than
+                # the column wraps its note to the next line instead of running
+                # into it — `nemotron-3-ultra-550b-a55b:free` and its price
+                # rendered as `…:free$0.00/$0.00` before this.
+                t.append(f"  {mark} {shown}", style=style)
+                if len(shown) <= _MODEL_COL:
+                    t.append(" " * (_MODEL_COL - len(shown) + 1))
+                else:
+                    t.append("\n    ")
                 note = self._model_note(m, th_catalog, lf_catalog, as_catalog,
                                         uno_catalog, bp_catalog, ic_catalog,
                                         inf_catalog, nv_catalog, mm_catalog,
@@ -3569,6 +3601,15 @@ class ZimZillaApp(App):
                     "offered;\n  paid ids cannot be selected. The catalogue is "
                     "public; a key is needed\n  to send. Free models are RPM "
                     "limited (429 free_quota_rpm)\n",
+                    style=p.dim)
+            elif active == "tryflama":
+                t.append(
+                    f"  catalog {_catalog_clause(tf_mod.catalog_age(), tf_mod.CACHE_TTL)}"
+                    " — only free ids are offered (a :free or -free suffix, or "
+                    "the bare\n  ids free / free-ai); paid ids cannot be "
+                    "selected. The catalogue is\n  key-gated, so /tryflama-models "
+                    "needs the key first. Free models are\n  provider-paced — a "
+                    "429 is the provider, not the key\n",
                     style=p.dim)
             elif active == "crownllm":
                 t.append(
@@ -3691,7 +3732,8 @@ class ZimZillaApp(App):
         if active in ("tokenharbour", "openrouter", "unorouter", "antseed",
                       "logfare", "aihubmix", "beatapi", "unrestricted",
                       "respan", "moonmath", "coarena", "iteracompute",
-                      "infronai", "nvidia", "inferx", "inferbase", "deepai") and (
+                      "infronai", "nvidia", "inferx", "inferbase", "deepai",
+                      "tryflama") and (
                 models is None or check_name not in models):
             fetched = None
             if active == "tokenharbour":
@@ -3761,6 +3803,18 @@ class ZimZillaApp(App):
                     fetched, _ = kn_mod.free_models()
                 else:
                     fetched = list(kn_catalog)
+            elif active == "tryflama":
+                # Key-gated rather than keyless — the credential is what makes
+                # this list exist — and filtered to free, tools-capable ids the
+                # same way NVIDIA's is filtered to chat entries. Fetched when
+                # the cache is cold or expired so a live model is not refused
+                # against a stale list.
+                if tf_catalog is None:
+                    creds = tf_mod.load_credentials()
+                    got, _ = tf_mod.free_models(creds[0] if creds else "")
+                    fetched = [m for m in (got or []) if m.tools] or None
+                else:
+                    fetched = list(tf_catalog)
             elif active == "aihubmix":
                 # Keyless like OpenRouter's and UnoRouter's: /api/v1/models
                 # answers with no credential. Fetched rather than read from the
@@ -3886,6 +3940,8 @@ class ZimZillaApp(App):
                     cl_catalog = fetched
                 elif active == "kenari":
                     kn_catalog = fetched
+                elif active == "tryflama":
+                    tf_catalog = fetched
                 elif active == "aihubmix":
                     ah_catalog = fetched
                 elif active == "beatapi":
@@ -4051,6 +4107,12 @@ class ZimZillaApp(App):
             # no per-model price. Falling through to the estimate table would
             # print $1.00/$3.00 beside a model that costs nothing.
             return "free (dev tier)"
+        if tf_mod.is_tryflama(self.cfg.base_url):
+            # Same reasoning as the NVIDIA and InferX branches above: the
+            # catalogue publishes no price at all, so the estimate table would
+            # be printing a figure nothing here can know. A free id is free; a
+            # paid id is unpriced rather than guessed at.
+            return "free" if tf_mod.is_free_id(name) else "unpriced"
         if ix_mod.is_inferx(self.cfg.base_url):
             # Same reasoning as the NVIDIA branch above: the call is covered by
             # the key's tenant allowance rather than billed per token, and the
@@ -4846,6 +4908,7 @@ class ZimZillaApp(App):
                 ("numes", nm_mod, "Numes", "/numes-api-setup"),
                 ("crownllm", cl_mod, "CrowLLM", "/crownllm-api-key"),
                 ("kenari", kn_mod, "Kenari", "/kenari-api-setup"),
+                ("tryflama", tf_mod, "TryFlama", "/tryflama-api-setup"),
                 ("aihubmix", ah_mod, "AIHubMix", "/aihubmix-api-setup"),
                 ("beatapi", bp_mod, "BeatAPI", "/beatapi-api-setup"),
                 ("iteracompute", ic_mod, "IteraCompute",
@@ -4876,7 +4939,7 @@ class ZimZillaApp(App):
                     t.append(f":{_mod.PROXY_PORT}  {_label:<12} ",
                              style=p.primary)
                 elif _kind in ("nvidia", "inferx", "inferbase", "flex",
-                               "gemini"):
+                               "gemini", "tryflama"):
                     # Neither hosted-by-us nor proxied: the upstream is reached
                     # directly, so the row says so the way Token Juice's does.
                     # There is no port, and "proxy down" would be a lie.
@@ -4934,6 +4997,7 @@ class ZimZillaApp(App):
                      "                 /zim-wandb,\n"
                      "                 /zim-inferx,  /zim-inferbase,\n"
                      "                 /zim-flex,  /zim-gemini,\n"
+                     "                 /zim-tryflama,\n"
                      "                 or  /zim-antseed\n",
                      style=p.dim)
             # Any route that is present but parked is named once here, so the
@@ -4999,6 +5063,15 @@ class ZimZillaApp(App):
                 self._sys_line(
                     "Gemini is not set up on this machine — set your key with "
                     "/gemini-api-setup <AQ. key> (free at aistudio.google.com)",
+                    warn=True)
+                return
+            if key == "tryflama":
+                # Same shape as InferX and Gemini: the catalogue is key-gated,
+                # so until this command writes a profile there is not even a
+                # model list to show — the Models route answers 401 without one.
+                self._sys_line(
+                    "TryFlama is not set up on this machine — set your key with "
+                    "/tryflama-api-setup <tf_sk_ key> (from ai.tryflama.com)",
                     warn=True)
                 return
             if key == "flex":
@@ -5227,6 +5300,8 @@ class ZimZillaApp(App):
             return "/inferbase-api-setup <inf_ key>"
         if src.key == "gemini":
             return "/gemini-api-setup <AQ. key>"
+        if src.key == "tryflama":
+            return "/tryflama-api-setup <tf_sk_ key>"
         if src.key == "flex":
             # There is no key to replace, so the honest answer is the route
             # itself rather than a setup command that does not exist.
@@ -5496,6 +5571,20 @@ class ZimZillaApp(App):
                 ok = True
                 detail = f"{len(models)} models"
                 ids = [m.id for m in models if m.free]
+        elif src.key == "tryflama":
+            # InferX's case: the Models route is **key-gated** (401 without a
+            # credential), so the probe *is* the key check — no separate verify
+            # call, and a provider rate limit cannot fail a working key because
+            # only a 401/403 does. Read through the module rather than
+            # `openai_compat.probe` so the switch warms the same cache `/model`
+            # and `/tryflama-models` read: one round-trip does both jobs.
+            models, err = tf_mod.fetch_models(token or "")
+            if models is None:
+                ok, detail, ids = False, err, []
+            else:
+                ok = True
+                detail = f"{len(models)} models"
+                ids = [m.id for m in models if m.free and m.tools]
         elif src.key == "flex":
             # Neither of the two cases above, because there is no credential to
             # check and no Models route to probe: the playground authenticates
@@ -5519,7 +5608,7 @@ class ZimZillaApp(App):
         mod = {"iteracompute": ic_mod, "infronai": inf_mod,
                "nvidia": nv_mod, "wandb": wb_mod, "inferx": ix_mod,
                "inferbase": ib_mod, "flex": flex_mod,
-               "gemini": gm_mod}.get(src.key)
+               "gemini": gm_mod, "tryflama": tf_mod}.get(src.key)
         if mod is not None:
             try:
                 fresh = mod.default_free_model()
@@ -5764,6 +5853,19 @@ class ZimZillaApp(App):
         ix_mod.fetch_models(creds[0] if creds else "")
 
     @work(exclusive=True, thread=True)
+    def _warm_tryflama_catalog(self) -> None:
+        """Fetch TryFlama's catalogue once at startup, silently.
+
+        Silent for the same reason the other warm-ups are: a launch that cannot
+        reach the endpoint is still a working launch, /model falls back to the
+        declared free list, and /tryflama-models reports the failure on demand.
+        The key is sent because the catalogue is key-gated — a keyless fetch
+        would answer 401 and warm nothing.
+        """
+        creds = tf_mod.load_credentials()
+        tf_mod.fetch_models(creds[0] if creds else "")
+
+    @work(exclusive=True, thread=True)
     def _warm_inferbase_catalog(self) -> None:
         """Fetch Inferbase's catalog once at startup, silently.
 
@@ -5809,6 +5911,31 @@ class ZimZillaApp(App):
         A catalog that is merely fresh is not news.
         """
         co_mod.fetch_models()
+
+    @work(exclusive=True, thread=True)
+    def _verify_tryflama_key(self, token: str) -> None:
+        """Prove a just-stored TryFlama key with one read-only request. Blocking.
+
+        Runs on the worker thread: ``/tryflama-api-setup`` must not stall the UI
+        on a network call, and the answer is worth having before the first turn
+        rather than after it. The probe is ``GET /v1/models`` — the route that
+        answers 401 without a credential — and its reply carries the catalogue,
+        so the same round-trip says how many free models the key can reach.
+        """
+        ok, detail = tf_mod.verify_key(token)
+        self.call_from_thread(self._report_tryflama_key, ok, detail)
+
+    def _report_tryflama_key(self, ok: bool, detail: str) -> None:
+        """Say what the probe found, without claiming more than it proved.
+
+        ``ok`` is False only for a rejected key or an unreachable host; a 429 or
+        5xx comes back True with the reason in ``detail``, so the line names the
+        check rather than declaring the key good or bad.
+        """
+        if ok:
+            self._sys_line(f"TryFlama key check: {detail}", ok=True)
+        else:
+            self._sys_line(f"TryFlama key check failed: {detail}", warn=True)
 
     @work(exclusive=True, thread=True)
     def _verify_coarena_key(self, token: str) -> None:
@@ -6002,6 +6129,12 @@ class ZimZillaApp(App):
         # key-handling code — the same read/write against a mode-600 profile.
         if kind == "gemini":
             return gm_mod, "Google Gemini"
+        # Direct-only and key-owned, like Gemini one line up: `/zim-tryflama`
+        # goes through `_cmd_zim_source`, and this is what lets
+        # `/tryflama-api-setup` share the key-handling code — the same
+        # read/write against a mode-600 profile.
+        if kind == "tryflama":
+            return tf_mod, "TryFlama"
         if kind == "wandb":
             return wb_mod, "wandb.ai inference"
         # Direct-only and key-owned, like wandb one line up: `/zim-inferx` goes
@@ -6489,6 +6622,20 @@ class ZimZillaApp(App):
                     "before it can list anything.\n",
                     style=p.dim,
                 )
+            if kind == "tryflama":
+                t.append("  get a key at  ", style=p.dim)
+                t.append("https://ai.tryflama.com — API keys\n", style=p.primary)
+                t.append("  keys start    ", style=p.dim)
+                t.append(f"{tf_mod.KEY_PREFIX}  · free, no per-minute request "
+                         "ceiling\n", style=p.dim)
+                t.append("  note:        ", style=p.dim)
+                t.append(
+                    "only free ids are offered — a :free or -free suffix, or "
+                    "the bare\n               ids free / free-ai — so /model "
+                    "cannot land on a paid id. The\n               catalogue "
+                    "is key-gated, so /tryflama-models needs the key first.\n"
+                    "               Free models are provider-paced: a 429 is "
+                    "the provider, not\n               the key\n", style=p.dim)
             if kind == "inferbase":
                 t.append("  get a key at  ", style=p.dim)
                 t.append("https://inferbase.ai (Gateway › API keys)\n",
@@ -6526,7 +6673,23 @@ class ZimZillaApp(App):
             # answers 401 without a credential — one read-only GET proves the
             # key, and the same reply carries the day's allowance.
             self._verify_coarena_key(key)
+        if kind == "tryflama":
+            # TryFlama's Models route is key-gated — 401 without a credential,
+            # 401 with a bad one — so one read-only GET proves the key that was
+            # just stored, and the same reply carries the catalogue. Off the UI
+            # thread: it is a network call.
+            self._verify_tryflama_key(key)
         if kind == "inferbase" and ib_mod.is_inferbase(self.cfg.base_url):
+            # The route is direct and the client already holds the *old* token,
+            # which it read from the profile at switch time. Without this the
+            # new key is on disk and nowhere else until the next launch — the
+            # "saved but not in force" failure TokenHarbour's command documents.
+            self.cfg.auth_token = key
+            self.cfg.api_key = ""
+            self.agent._client = None
+            self._sys_line("applied to this session — no restart", ok=True)
+            return
+        if kind == "tryflama" and tf_mod.is_tryflama(self.cfg.base_url):
             # The route is direct and the client already holds the *old* token,
             # which it read from the profile at switch time. Without this the
             # new key is on disk and nowhere else until the next launch — the
@@ -6830,6 +6993,9 @@ class ZimZillaApp(App):
         elif kind == "kenari":
             self._sys_line("free models only — /kenari-models to see the list")
             self._fetch_models(kind)
+        elif kind == "tryflama":
+            self._sys_line("free models only — /tryflama-models to see the list")
+            self._fetch_models(kind)
         elif kind == "coarena":
             # Every listed model is free per token, and the account is metered
             # against a daily allowance — so the allowance is the number worth
@@ -7107,7 +7273,8 @@ class ZimZillaApp(App):
                  "aihubmix",
                  "beatapi", "coarena",
                  "moonmath", "iteracompute", "infronai", "nvidia", "wandb",
-                 "inferx", "inferbase", "flex", "gemini", "deepai"}
+                 "inferx", "inferbase", "flex", "gemini", "deepai",
+                 "tryflama"}
         if key not in known:
             self._sys_line(
                 f"unknown upstream: {key} — try one of "
@@ -7261,6 +7428,16 @@ class ZimZillaApp(App):
             if creds is None:
                 return None, "no key — set one with /gemini-api-setup <key>"
             return gm_mod.usable_free_models(creds[0])
+        if kind == "tryflama":
+            # Key-gated, like Gemini's: the Models route answers 401 without a
+            # credential, so there is nothing to list before the key exists.
+            # `usable_free_models` rather than `free_models`: the pane it feeds
+            # is titled FREE MODELS and the catalogue also lists 72 paid ids,
+            # which answer 200 and spend money.
+            creds = tf_mod.load_credentials()
+            if creds is None:
+                return None, "no key — set one with /tryflama-api-setup <key>"
+            return tf_mod.usable_free_models(creds[0])
         if kind == "deepai":
             # Key-gated, not public: the catalog answers 401 without a
             # credential, so the key is read from ZimZilla's own profile when
@@ -7306,6 +7483,7 @@ class ZimZillaApp(App):
                  "unrestricted": "UNRESTRICTED.SH", "respan": "RESPAN",
                  "numes": "NUMES", "crownllm": "CROWNLLM",
                  "kenari": "KENARI",
+                 "tryflama": "TRYFLAMA",
                  "aihubmix": "AIHUBMIX", "beatapi": "BEATAPI",
                  "iteracompute": "ITERACOMPUTE",
                  "infronai": "INFRONAI",
@@ -7361,6 +7539,15 @@ class ZimZillaApp(App):
                     "now — not that the source is broken.\n  Numes holds an "
                     "upper bound per request, so the account needs a funded\n"
                     "  balance even for a $0 model)\n", style=p.dim)
+            if kind == "tryflama":
+                t.append(
+                    "  (only free ids that can call a tool are listed — a :free "
+                    "or -free\n  suffix, or the bare ids free / free-ai. The "
+                    "catalogue is key-gated,\n  so this needs a key; an empty "
+                    "list means no free tools-capable model\n  is on offer "
+                    "right now — not that the source is broken. Free models\n"
+                    "  are provider-paced: a 429 is the provider, not the "
+                    "key)\n", style=p.dim)
             if kind == "respan":
                 t.append(
                     "  (only models the public catalogue prices at $0 in AND $0 "
@@ -7537,6 +7724,23 @@ class ZimZillaApp(App):
                 "at the time\n  of writing. Prices are in IDR per 1M tokens, but "
                 "a free model is\n  not billed; the free quota is RPM-limited. "
                 "A paid id cannot be selected\n", style=p.dim)
+        if kind == "tryflama":
+            t.append(
+                "  free = a :free or -free suffix, or the bare ids free / "
+                "free-ai · 15 of 87\n  catalogue entries at the time of "
+                "writing. The catalogue publishes a window,\n  an output "
+                "ceiling and a tool flag per entry, so the columns are\n"
+                "  measurements rather than estimates\n", style=p.dim)
+            t.append(
+                "  tools-capable only: a free model that cannot call a tool "
+                "cannot drive\n  this harness's agent loop, so it is not "
+                "offered here — /tryflama-models\n  shows the whole free set "
+                "and marks the ones without tools\n", style=p.dim)
+            t.append(
+                "  the free tier is provider-paced, not per-key: a 429 says "
+                "the provider\n  behind that model is busy, and the same id "
+                "answers minutes later. Try\n  another free model rather than "
+                "replacing the key\n", style=p.dim)
         if kind == "crownllm":
             t.append(
                 "  free = the catalogue id ends in :free · the two paid ids "
@@ -11996,6 +12200,11 @@ class ZimZillaApp(App):
             ("/crownllm-models", "the free CrowLLM catalogue", "crownllm-models"),
             ("/kenari-api-setup", "store your Kenari key", "kenari-api-setup"),
             ("/kenari-models", "the free Kenari catalogue", "kenari-models"),
+            ("/zim-tryflama", "switch upstream to TryFlama — free models only",
+             "zim-tryflama"),
+            ("/tryflama-api-setup", "store your TryFlama key",
+             "tryflama-api-setup"),
+            ("/tryflama-models", "the free TryFlama catalogue", "tryflama-models"),
             ("/aihubmix-api-setup", "store your AIHubMix API key",
              "aihubmix-api-setup"),
             ("/aihubmix-models", "the live free catalog — what is free and usable",

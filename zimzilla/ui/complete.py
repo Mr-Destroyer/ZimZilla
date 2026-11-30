@@ -58,6 +58,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/zim-numes", "switch upstream to Numes (hosted, free models only)"),
     ("/zim-crownllm", "switch upstream to CrowLLM (hosted, free models only)"),
     ("/zim-kenari", "switch upstream to Kenari (hosted, free models only)"),
+    ("/zim-tryflama", "switch upstream to TryFlama (direct, free models only)"),
     ("/zim-aihubmix", "switch upstream to AIHubMix (hosted, free models)"),
     ("/zim-beatapi", "switch upstream to BeatAPI (hosted, free models)"),
     ("/zim-coarena", "switch upstream to Coarena (hosted, free Model API)"),
@@ -92,6 +93,8 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/crownllm-models", "the live catalog — only :free models"),
     ("/kenari-api-setup", "store your Kenari key — free models only"),
     ("/kenari-models", "the live catalog — pricing.free models"),
+    ("/tryflama-api-setup", "store your TryFlama key — free models only"),
+    ("/tryflama-models", "the live catalog — free ids, tools-capable first"),
     ("/aihubmix-api-setup", "store your AIHubMix API key"),
     ("/aihubmix-models", "the live free catalog — what is free and usable"),
     ("/beatapi-api-setup", "store your BeatAPI API key"),
@@ -432,7 +435,7 @@ class CompletionPopup(VerticalScroll):
                                "beatapi", "coarena", "iteracompute",
                                "infronai", "nvidia",
                                "moonmath", "wandb", "inferx", "inferbase",
-                               "flex"],
+                               "flex", "tryflama"],
                 }.get(parts[0].lower(), [])
                 if parts[0].lower() == "model":
                     # Offer whatever the active upstream actually serves, so
