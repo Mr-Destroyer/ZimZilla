@@ -43,6 +43,7 @@ from .. import discord_rpc as discord_mod
 from .. import crownllm as cl_mod
 from .. import kenari as kn_mod
 from .. import tryflama as tf_mod
+from .. import dashpacket as dp_mod
 from .. import antseed as as_mod
 from .. import effort as effort_mod
 from .. import flex as flex_mod
@@ -916,6 +917,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/zim-crownllm", "switch upstream to CrowLLM (hosted, free models only)"),
         ("/zim-kenari", "switch upstream to Kenari (hosted, free models only)"),
         ("/zim-tryflama", "switch upstream to TryFlama (direct, free models only)"),
+        ("/zim-dashpacket", "switch upstream to Packet.ai Token Factory (direct, per-token)"),
         ("/zim-aihubmix", "switch upstream to AIHubMix (hosted, free models)"),
         ("/zim-beatapi", "switch upstream to BeatAPI (hosted, free models)"),
         ("/zim-coarena", "switch upstream to Coarena (hosted, free Model API)"),
@@ -957,6 +959,8 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/kenari-models", "the live catalog — pricing.free models"),
         ("/tryflama-api-setup [key]", "store your TryFlama key — free models only"),
         ("/tryflama-models", "the live catalog — free ids, tools-capable first"),
+        ("/dashpacket-api-setup [key]", "store your Packet.ai key (hai_tf-)"),
+        ("/dashpacket-models", "the live catalog — every model, tools-capable first"),
         ("/aihubmix-api-setup [key]", "store your AIHubMix API key (optional)"),
         ("/aihubmix-models", "the live free catalog — what is free and usable"),
         ("/beatapi-api-setup [key]", "store your BeatAPI API key (optional)"),
@@ -1650,6 +1654,12 @@ class ZimZillaApp(App):
         # accepted — the Models route answers 401 without one.
         elif sources_mod.active_key(self.cfg.base_url) == "tryflama":
             self._warm_tryflama_catalog()
+        # And Packet.ai's, on the same terms: the catalogue is key-gated, so a
+        # cold cache offers the declared fallback and this is the cheapest read
+        # that says whether the key on disk is still accepted — the Models route
+        # answers 403 without one and 401 with a wrong one.
+        elif sources_mod.active_key(self.cfg.base_url) == "dashpacket":
+            self._warm_dashpacket_catalog()
         # Connect any configured MCP servers. Off the UI thread: a stdio server
         # is a child process that has to start and answer a handshake, and a
         # slow one must not hold up the prompt. The tools join the tool set as
@@ -2937,6 +2947,9 @@ class ZimZillaApp(App):
         # TryFlama's three, on the same terms: a mode-600 write, a catalogue
         # read, and a client rebuild. None of them starts a turn.
         "tryflama-api-setup", "tryflama-models", "zim-tryflama",
+        # Packet.ai's three, on the same terms: a mode-600 write, a catalogue
+        # read, and a client rebuild. None of them starts a turn.
+        "dashpacket-api-setup", "dashpacket-models", "zim-dashpacket",
         "aihubmix-api-setup", "aihubmix-models", "zim-aihubmix",
         "beatapi-api-setup", "beatapi-models", "zim-beatapi",
         "coarena-api-setup", "coarena-models", "zim-coarena",
@@ -3123,6 +3136,10 @@ class ZimZillaApp(App):
             "zim-tryflama": lambda a: self._cmd_zim_source("tryflama", a),
             "tryflama-api-setup": lambda a: self._cmd_gateway_key("tryflama", a),
             "tryflama-models": lambda a: self._cmd_models(["tryflama"]),
+            "zim-dashpacket": lambda a: self._cmd_zim_source("dashpacket", a),
+            "dashpacket-api-setup": lambda a: self._cmd_gateway_key(
+                "dashpacket", a),
+            "dashpacket-models": lambda a: self._cmd_models(["dashpacket"]),
             "zim-aihubmix": lambda a: self._cmd_zim_gateway("aihubmix"),
             "aihubmix-api-setup": lambda a: self._cmd_gateway_key("aihubmix", a),
             "aihubmix-models": lambda a: self._cmd_models(["aihubmix"]),
@@ -3440,6 +3457,13 @@ class ZimZillaApp(App):
         # rather than offering a model that cannot drive the loop.
         tf_catalog = (tf_mod.cached_free_models()
                       if active == "tryflama" else None)
+        # Packet.ai's is fetched too, and is the one catalogue here that
+        # publishes a window AND a tool flag per entry while pricing nothing —
+        # so it is what makes /model size a turn correctly, say "no tools"
+        # rather than offering a model that cannot drive the loop, and read
+        # "free (launch)" instead of billing at the estimate table.
+        dp_catalog = (dp_mod.cached_free_models()
+                      if active == "dashpacket" else None)
         # AIHubMix's is fetched too. Read once here for the same reason as the
         # others: the fetch is the slow part and this is a render.
         ah_catalog = (ah_mod.cached_models()
@@ -3518,7 +3542,7 @@ class ZimZillaApp(App):
                 or resp_catalog or nm_catalog or cl_catalog or kn_catalog or ah_catalog
                 or bp_catalog or ic_catalog or inf_catalog or nv_catalog
                 or mm_catalog or co_catalog or ix_catalog or ib_catalog
-                or dc_catalog)
+                or dc_catalog or tf_catalog or dp_catalog)
             for m in order:
                 mark = "◉" if m == self.cfg.model else "○"
                 style = f"bold {p.accent}" if m == self.cfg.model else p.primary
@@ -3548,7 +3572,7 @@ class ZimZillaApp(App):
                                         co_catalog, ix_catalog, ib_catalog,
                                         unr_catalog, resp_catalog, nm_catalog,
                                         cl_catalog, kn_catalog, dc_catalog,
-                                        tf_catalog)
+                                        tf_catalog, dp_catalog)
                 t.append(note + "\n", style=p.dim)
             t.append("\n  usage: /model <name>\n", style=p.dim)
             # Say how current the list is, not merely that one exists. A cache
@@ -3613,6 +3637,16 @@ class ZimZillaApp(App):
                     "key-gated, so /tryflama-models needs the key first.\n  Free "
                     "models are provider-paced — a 429 is the provider, not the "
                     "key\n", style=p.dim)
+            elif active == "dashpacket":
+                t.append(
+                    f"  catalog {_catalog_clause(dp_mod.catalog_age(), dp_mod.CACHE_TTL)}"
+                    " — every chat model the endpoint serves is offered, and the\n"
+                    "  catalogue publishes a window and a tool flag per entry. It\n"
+                    "  publishes no price: Token Factory is free at launch, then\n"
+                    "  billed per 1M tokens, so /model reads free (launch) rather\n"
+                    "  than a figure nothing here can know. The catalogue is\n"
+                    "  key-gated, so /dashpacket-models needs the key first\n",
+                    style=p.dim)
             elif active == "crownllm":
                 t.append(
                     f"  catalog {_catalog_clause(cl_mod.catalog_age(), cl_mod.CACHE_TTL)}"
@@ -3735,7 +3769,7 @@ class ZimZillaApp(App):
                       "logfare", "aihubmix", "beatapi", "unrestricted",
                       "respan", "moonmath", "coarena", "iteracompute",
                       "infronai", "nvidia", "inferx", "inferbase", "deepai",
-                      "tryflama") and (
+                      "tryflama", "dashpacket") and (
                 models is None or check_name not in models):
             fetched = None
             if active == "tokenharbour":
@@ -3817,6 +3851,20 @@ class ZimZillaApp(App):
                     fetched = [m for m in (got or []) if m.tools] or None
                 else:
                     fetched = list(tf_catalog)
+            elif active == "dashpacket":
+                # Key-gated rather than keyless — the credential is what makes
+                # this list exist — and every chat id is offered, tools-capable
+                # or not, because the catalogue is honest about the flag and
+                # hiding one would leave the operator wondering why a model the
+                # provider advertises is missing. Fetched when the cache is cold
+                # or expired so a live model is not refused against a stale
+                # list.
+                if dp_catalog is None:
+                    creds = dp_mod.load_credentials()
+                    got, _ = dp_mod.free_models(creds[0] if creds else "")
+                    fetched = list(got) if got else None
+                else:
+                    fetched = list(dp_catalog)
             elif active == "aihubmix":
                 # Keyless like OpenRouter's and UnoRouter's: /api/v1/models
                 # answers with no credential. Fetched rather than read from the
@@ -3944,6 +3992,8 @@ class ZimZillaApp(App):
                     kn_catalog = fetched
                 elif active == "tryflama":
                     tf_catalog = fetched
+                elif active == "dashpacket":
+                    dp_catalog = fetched
                 elif active == "aihubmix":
                     ah_catalog = fetched
                 elif active == "beatapi":
@@ -4032,7 +4082,8 @@ class ZimZillaApp(App):
                     ix_catalog=None, ib_catalog=None,
                     unr_catalog=None, resp_catalog=None,
                     nm_catalog=None, cl_catalog=None, kn_catalog=None,
-                    dc_catalog=None, tf_catalog=None) -> str:
+                    dc_catalog=None, tf_catalog=None,
+                    dp_catalog=None) -> str:
         """The price/context note beside a model in /model.
 
         TokenHarbour's catalog is authoritative for its own models — it is the
@@ -4126,6 +4177,17 @@ class ZimZillaApp(App):
                 return (f"${found.price_in or 0:g}/${found.price_out or 0:g} "
                         "per Mtok")
             return "free" if tf_mod.is_free_id(name) else "unpriced"
+        if dp_mod.is_dashpacket(self.cfg.base_url):
+            # The catalogue publishes no price on any entry, and the provider's
+            # own page says Token Factory is free at launch, then billed per 1M
+            # tokens without publishing the rate. So the estimate table would be
+            # printing a figure nothing here can know. A catalogue entry reads
+            # "free (launch)"; an id the catalogue does not know reads
+            # "unpriced" rather than a guess.
+            found = dp_mod.model_for(name, dp_catalog)
+            if found is not None:
+                return "free (launch)" if found.tools else "free (launch) · no tools"
+            return "unpriced"
         if ix_mod.is_inferx(self.cfg.base_url):
             # Same reasoning as the NVIDIA branch above: the call is covered by
             # the key's tenant allowance rather than billed per token, and the
@@ -4922,6 +4984,7 @@ class ZimZillaApp(App):
                 ("crownllm", cl_mod, "CrowLLM", "/crownllm-api-key"),
                 ("kenari", kn_mod, "Kenari", "/kenari-api-setup"),
                 ("tryflama", tf_mod, "TryFlama", "/tryflama-api-setup"),
+                ("dashpacket", dp_mod, "Packet.ai", "/dashpacket-api-setup"),
                 ("aihubmix", ah_mod, "AIHubMix", "/aihubmix-api-setup"),
                 ("beatapi", bp_mod, "BeatAPI", "/beatapi-api-setup"),
                 ("iteracompute", ic_mod, "IteraCompute",
@@ -4952,7 +5015,7 @@ class ZimZillaApp(App):
                     t.append(f":{_mod.PROXY_PORT}  {_label:<12} ",
                              style=p.primary)
                 elif _kind in ("nvidia", "inferx", "inferbase", "flex",
-                               "gemini", "tryflama"):
+                               "gemini", "tryflama", "dashpacket"):
                     # Neither hosted-by-us nor proxied: the upstream is reached
                     # directly, so the row says so the way Token Juice's does.
                     # There is no port, and "proxy down" would be a lie.
@@ -5010,7 +5073,7 @@ class ZimZillaApp(App):
                      "                 /zim-wandb,\n"
                      "                 /zim-inferx,  /zim-inferbase,\n"
                      "                 /zim-flex,  /zim-gemini,\n"
-                     "                 /zim-tryflama,\n"
+                     "                 /zim-tryflama,  /zim-dashpacket,\n"
                      "                 or  /zim-antseed\n",
                      style=p.dim)
             # Any route that is present but parked is named once here, so the
@@ -5085,6 +5148,15 @@ class ZimZillaApp(App):
                 self._sys_line(
                     "TryFlama is not set up on this machine — set your key with "
                     "/tryflama-api-setup <tf_sk_ key> (from ai.tryflama.com)",
+                    warn=True)
+                return
+            if key == "dashpacket":
+                # Same shape as TryFlama: the catalogue is key-gated, so until
+                # this command writes a profile there is not even a model list
+                # to show — the Models route answers 403 without one.
+                self._sys_line(
+                    "Packet.ai is not set up on this machine — set your key with "
+                    "/dashpacket-api-setup <hai_tf- key> (from packet.ai)",
                     warn=True)
                 return
             if key == "flex":
@@ -5315,6 +5387,8 @@ class ZimZillaApp(App):
             return "/gemini-api-setup <AQ. key>"
         if src.key == "tryflama":
             return "/tryflama-api-setup <tf_sk_ key>"
+        if src.key == "dashpacket":
+            return "/dashpacket-api-setup <hai_tf- key>"
         if src.key == "flex":
             # There is no key to replace, so the honest answer is the route
             # itself rather than a setup command that does not exist.
@@ -5598,6 +5672,21 @@ class ZimZillaApp(App):
                 ok = True
                 detail = f"{len(models)} models"
                 ids = [m.id for m in models if m.free and m.tools]
+        elif src.key == "dashpacket":
+            # InferX's case: the Models route is **key-gated** (403 with no
+            # credential, 401 with a wrong one), so the probe *is* the key check
+            # — no separate verify call, and a wallet or capacity condition
+            # cannot fail a working key because only a 401/403 does. Read
+            # through the module rather than `openai_compat.probe` so the switch
+            # warms the same cache `/model` and `/dashpacket-models` read: one
+            # round-trip does both jobs.
+            models, err = dp_mod.fetch_models(token or "")
+            if models is None:
+                ok, detail, ids = False, err, []
+            else:
+                ok = True
+                detail = f"{len(models)} models"
+                ids = [m.id for m in models if m.chat]
         elif src.key == "flex":
             # Neither of the two cases above, because there is no credential to
             # check and no Models route to probe: the playground authenticates
@@ -5621,7 +5710,8 @@ class ZimZillaApp(App):
         mod = {"iteracompute": ic_mod, "infronai": inf_mod,
                "nvidia": nv_mod, "wandb": wb_mod, "inferx": ix_mod,
                "inferbase": ib_mod, "flex": flex_mod,
-               "gemini": gm_mod, "tryflama": tf_mod}.get(src.key)
+               "gemini": gm_mod, "tryflama": tf_mod,
+               "dashpacket": dp_mod}.get(src.key)
         if mod is not None:
             try:
                 fresh = mod.default_free_model()
@@ -5877,6 +5967,45 @@ class ZimZillaApp(App):
         """
         creds = tf_mod.load_credentials()
         tf_mod.fetch_models(creds[0] if creds else "")
+
+    @work(exclusive=True, thread=True)
+    def _warm_dashpacket_catalog(self) -> None:
+        """Fetch Packet.ai's catalogue once at startup, silently.
+
+        Silent for the same reason the other warm-ups are: a launch that cannot
+        reach the endpoint is still a working launch, /model falls back to the
+        declared list, and /dashpacket-models reports the failure on demand. The
+        key is sent because the catalogue is key-gated — a keyless fetch would
+        answer 403 and warm nothing.
+        """
+        creds = dp_mod.load_credentials()
+        dp_mod.fetch_models(creds[0] if creds else "")
+
+    @work(exclusive=True, thread=True)
+    def _verify_dashpacket_key(self, token: str) -> None:
+        """Prove a just-stored Packet.ai key with one read-only request.
+
+        Runs on the worker thread: ``/dashpacket-api-setup`` must not stall the
+        UI on a network call, and the answer is worth having before the first
+        turn rather than after it. The probe is ``GET /v1/models`` — the route
+        that answers 403 with no credential and 401 with a wrong one — and its
+        reply carries the catalogue, so the same round-trip says how many models
+        the key can reach.
+        """
+        ok, detail = dp_mod.verify_key(token)
+        self.call_from_thread(self._report_dashpacket_key, ok, detail)
+
+    def _report_dashpacket_key(self, ok: bool, detail: str) -> None:
+        """Say what the probe found, without claiming more than it proved.
+
+        ``ok`` is False only for a rejected key or an unreachable host; a 429 or
+        5xx comes back True with the reason in ``detail``, so the line names the
+        check rather than declaring the key good or bad.
+        """
+        if ok:
+            self._sys_line(f"Packet.ai key check: {detail}", ok=True)
+        else:
+            self._sys_line(f"Packet.ai key check failed: {detail}", warn=True)
 
     @work(exclusive=True, thread=True)
     def _warm_inferbase_catalog(self) -> None:
@@ -6148,6 +6277,12 @@ class ZimZillaApp(App):
         # read/write against a mode-600 profile.
         if kind == "tryflama":
             return tf_mod, "TryFlama"
+        # Direct-only and key-owned, like TryFlama one line up: `/zim-dashpacket`
+        # goes through `_cmd_zim_source`, and this is what lets
+        # `/dashpacket-api-setup` share the key-handling code — the same
+        # read/write against a mode-600 profile.
+        if kind == "dashpacket":
+            return dp_mod, "Packet.ai"
         if kind == "wandb":
             return wb_mod, "wandb.ai inference"
         # Direct-only and key-owned, like wandb one line up: `/zim-inferx` goes
@@ -6651,6 +6786,23 @@ class ZimZillaApp(App):
                     "key-gated, so /tryflama-models needs the\n               "
                     "key first. Free models are provider-paced: a 429 is the "
                     "provider,\n               not the key\n", style=p.dim)
+            if kind == "dashpacket":
+                t.append("  get a key at  ", style=p.dim)
+                t.append("https://packet.ai — Token Factory › API keys\n",
+                         style=p.primary)
+                t.append("  keys start    ", style=p.dim)
+                t.append(f"{dp_mod.KEY_PREFIX}  · Token Factory is free at "
+                         "launch (one month),\n                then billed per "
+                         "1M tokens from the same wallet as the GPUs\n",
+                         style=p.dim)
+                t.append("  note:        ", style=p.dim)
+                t.append(
+                    "the catalogue is key-gated — it answers 403 with no key "
+                    "and 401 with a\n               wrong one — so "
+                    "/dashpacket-models needs the key first. Every chat\n"
+                    "               model is offered, tools-capable or not, and "
+                    "the ones without\n               tool support are marked "
+                    "\"no tools\" rather than hidden\n", style=p.dim)
             if kind == "inferbase":
                 t.append("  get a key at  ", style=p.dim)
                 t.append("https://inferbase.ai (Gateway › API keys)\n",
@@ -6694,7 +6846,23 @@ class ZimZillaApp(App):
             # just stored, and the same reply carries the catalogue. Off the UI
             # thread: it is a network call.
             self._verify_tryflama_key(key)
+        if kind == "dashpacket":
+            # Packet.ai's Models route is key-gated too — 403 with no credential,
+            # 401 with a wrong one — so one read-only GET proves the key that was
+            # just stored, and the same reply carries the catalogue. Off the UI
+            # thread: it is a network call.
+            self._verify_dashpacket_key(key)
         if kind == "inferbase" and ib_mod.is_inferbase(self.cfg.base_url):
+            # The route is direct and the client already holds the *old* token,
+            # which it read from the profile at switch time. Without this the
+            # new key is on disk and nowhere else until the next launch — the
+            # "saved but not in force" failure TokenHarbour's command documents.
+            self.cfg.auth_token = key
+            self.cfg.api_key = ""
+            self.agent._client = None
+            self._sys_line("applied to this session — no restart", ok=True)
+            return
+        if kind == "dashpacket" and dp_mod.is_dashpacket(self.cfg.base_url):
             # The route is direct and the client already holds the *old* token,
             # which it read from the profile at switch time. Without this the
             # new key is on disk and nowhere else until the next launch — the
@@ -7011,6 +7179,10 @@ class ZimZillaApp(App):
         elif kind == "tryflama":
             self._sys_line("free models only — /tryflama-models to see the list")
             self._fetch_models(kind)
+        elif kind == "dashpacket":
+            self._sys_line(
+                "free at launch — /dashpacket-models to see the list")
+            self._fetch_models(kind)
         elif kind == "coarena":
             # Every listed model is free per token, and the account is metered
             # against a daily allowance — so the allowance is the number worth
@@ -7289,7 +7461,7 @@ class ZimZillaApp(App):
                  "beatapi", "coarena",
                  "moonmath", "iteracompute", "infronai", "nvidia", "wandb",
                  "inferx", "inferbase", "flex", "gemini", "deepai",
-                 "tryflama"}
+                 "tryflama", "dashpacket"}
         if key not in known:
             self._sys_line(
                 f"unknown upstream: {key} — try one of "
@@ -7453,6 +7625,17 @@ class ZimZillaApp(App):
             if creds is None:
                 return None, "no key — set one with /tryflama-api-setup <key>"
             return tf_mod.usable_free_models(creds[0])
+        if kind == "dashpacket":
+            # Key-gated, like TryFlama's: the Models route answers 403 with no
+            # credential and 401 with a wrong one, so there is nothing to list
+            # before the key exists. `usable_free_models` rather than
+            # `free_models` for the same reason every other source's path calls
+            # it — and here it deliberately does NOT filter on tool support, so
+            # the whole catalogue is visible.
+            creds = dp_mod.load_credentials()
+            if creds is None:
+                return None, "no key — set one with /dashpacket-api-setup <key>"
+            return dp_mod.usable_free_models(creds[0])
         if kind == "deepai":
             # Key-gated, not public: the catalog answers 401 without a
             # credential, so the key is read from ZimZilla's own profile when
@@ -7499,6 +7682,7 @@ class ZimZillaApp(App):
                  "numes": "NUMES", "crownllm": "CROWNLLM",
                  "kenari": "KENARI",
                  "tryflama": "TRYFLAMA",
+                 "dashpacket": "PACKET.AI TOKEN FACTORY",
                  "aihubmix": "AIHUBMIX", "beatapi": "BEATAPI",
                  "iteracompute": "ITERACOMPUTE",
                  "infronai": "INFRONAI",
@@ -7513,9 +7697,18 @@ class ZimZillaApp(App):
                  "tokenharbour": "TOKENHARBOUR", "logfare": "LOGFARE",
                  "antseed": "ANTSEED", "deepai": "DEEPAI CODE"}.get(kind, kind.upper())
         t = Text()
-        t.append(f"  {label} — FREE MODELS\n\n", style=f"bold {p.accent}")
+        # The heading is source-aware, because "FREE MODELS" is a claim and it
+        # is not true of every source here. Packet.ai's Token Factory publishes
+        # no price at all — it is free at launch, then billed per token — so
+        # calling its catalogue a free list would be a promise this harness
+        # cannot keep. Every other source's list really is filtered to free ids.
+        heading = ("MODELS" if kind == "dashpacket" else "FREE MODELS")
+        t.append(f"  {label} — {heading}\n\n", style=f"bold {p.accent}")
         if not models:
-            t.append("  nothing free is usable right now.\n", style=p.amber)
+            t.append(
+                "  the catalogue answered with no chat model.\n"
+                if kind == "dashpacket"
+                else "  nothing free is usable right now.\n", style=p.amber)
             if kind in ("openrouter", "unorouter"):
                 t.append(
                     "  (free models that cannot call tools are excluded — "
@@ -7532,6 +7725,14 @@ class ZimZillaApp(App):
                     "\"for paid accounts\", which is why\n  /zim-unrestricted "
                     "probes before it lands)\n",
                     style=p.dim)
+            if kind == "dashpacket":
+                t.append(
+                    "  (the catalogue is key-gated: 403 with no credential, 401 "
+                    "with a wrong\n  one, so an empty list here means the "
+                    "credential was refused —\n  /dashpacket-api-setup is the "
+                    "fix. Every chat model is offered, tools-capable\n  or "
+                    "not; the ones without tool support are marked in the "
+                    "list)\n", style=p.dim)
             if kind == "crownllm":
                 t.append(
                     "  (only catalogue ids ending in :free are listed. The "
@@ -7761,6 +7962,23 @@ class ZimZillaApp(App):
                 "the provider\n  behind that model is busy, and the same id "
                 "answers minutes later. Try\n  another free model rather than "
                 "replacing the key\n", style=p.dim)
+        if kind == "dashpacket":
+            t.append(
+                "  every chat model the endpoint serves is listed, tools-capable "
+                "or not ·\n  the catalogue publishes a window and a tool flag "
+                "per entry, so a model\n  without tool support is marked \"no "
+                "tools\" rather than hidden — it cannot\n  drive this harness's "
+                "agent loop, and the note is what says so\n", style=p.dim)
+            t.append(
+                "  no price is published anywhere: Token Factory is free at "
+                "launch (one\n  month), then billed per 1M tokens from the same "
+                "wallet as the GPUs. So\n  /model reads free (launch) rather "
+                "than a figure nothing here can know\n", style=p.dim)
+            t.append(
+                "  the catalogue is key-gated — 403 with no key, 401 with a "
+                "wrong one — so\n  this needs the key first. Reasoning arrives "
+                "as reasoning_content and is\n  billed against max_tokens, so a "
+                "tiny max_tokens can return no content\n", style=p.dim)
         if kind == "crownllm":
             t.append(
                 "  free = the catalogue id ends in :free · the two paid ids "
@@ -12225,6 +12443,11 @@ class ZimZillaApp(App):
             ("/tryflama-api-setup", "store your TryFlama key",
              "tryflama-api-setup"),
             ("/tryflama-models", "the free TryFlama catalogue", "tryflama-models"),
+            ("/zim-dashpacket", "switch upstream to Packet.ai Token Factory",
+             "zim-dashpacket"),
+            ("/dashpacket-api-setup", "store your Packet.ai key",
+             "dashpacket-api-setup"),
+            ("/dashpacket-models", "the Packet.ai catalogue", "dashpacket-models"),
             ("/aihubmix-api-setup", "store your AIHubMix API key",
              "aihubmix-api-setup"),
             ("/aihubmix-models", "the live free catalog — what is free and usable",

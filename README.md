@@ -1174,23 +1174,25 @@ caring which. Seventeen sources are wired up:
 | **CrowLLM** | `crowllm.com/v1` | yours (`CROWNLLM_API_KEY`) | hosted, Chat Completions — `:free` models only |
 | **Kenari** | `kenari.id/v1` | yours (`KENARI_API_KEY`) | hosted, Chat Completions — `pricing.free` models only |
 | **TryFlama** | `ai.tryflama.com/v1` | yours (`TRYFLAMA_API_KEY`) | direct, Chat Completions — free or `Unlimited` ids only, tools-capable |
+| **Packet.ai** | `api.packet.ai/v1` | yours (`PACKET_API_KEY`, `hai_tf-…`) | direct, Chat Completions — Token Factory, free at launch, key-gated catalog |
 
 Switch with `/zim-logfare`, `/zim-tokenjuice`, `/zim-iteracompute`,
 `/zim-infronai`, `/zim-nvidia`, `/zim-wandb`, `/zim-inferx`,
 `/zim-inferbase`, `/zim-gemini`, `/zim-flex`, `/zim-tokenharbour`,
 `/zim-openrouter`, `/zim-unorouter`, `/zim-respan`, `/zim-numes`,
-`/zim-crownllm`, `/zim-kenari`, `/zim-tryflama`, `/zim-aihubmix`,
-`/zim-beatapi`, `/zim-moonmath`, `/zim-coarena` or `/zim-antseed`; the choice is
-remembered, so the next launch comes back to the one that was working.
+`/zim-crownllm`, `/zim-kenari`, `/zim-tryflama`, `/zim-dashpacket`,
+`/zim-aihubmix`, `/zim-beatapi`, `/zim-moonmath`, `/zim-coarena` or
+`/zim-antseed`; the choice is remembered, so the next launch comes back to the
+one that was working.
 
 Gemini's catalog lists paid Pro/Gemini-4 models beside the free Flash/Gemma
 ones. ZimZilla gates the picker on the measured free set (`FREE_MODEL_IDS`), so
 `/model` and `/gemini-models` only offer ids that answer on the free AI Studio
 tier — never the 429/`limit: 0` paid entries.
 
-Logfare, Token Juice, NVIDIA, wandb, InferX, Inferbase, Gemini, TryFlama and
-Flex are reached **directly** — their upstreams serve Chat Completions
-themselves, so there is no proxy to start.
+Logfare, Token Juice, NVIDIA, wandb, InferX, Inferbase, Gemini, TryFlama,
+Packet.ai and Flex are reached **directly** — their upstreams serve Chat
+Completions themselves, so there is no proxy to start.
 IteraCompute and InfronAI still ship an optional local proxy, but are reached
 directly by default too; add `proxy` to go through it:
 `/zim-iteracompute proxy`.
@@ -1394,6 +1396,63 @@ Messages one: the same request answered `finish_reason: "tool_calls"` with a
 parsed `function.arguments` on `/v1/chat/completions`, while `/v1/messages`
 answered 200 with prose saying it had no tools. The route is therefore declared
 as Chat Completions, and the harness speaks it natively.
+
+### Packet.ai Token Factory, every model it serves
+
+Packet.ai (`api.packet.ai`, a hosted.ai project) runs **Token Factory**: open
+weight models behind an OpenAI-compatible endpoint, billed per token from the
+same wallet as its GPUs. It is reached **directly** — the upstream serves Chat
+Completions itself, so there is no proxy to start — and every chat model the
+catalogue lists is offered.
+
+```
+/dashpacket-api-setup <key>  # store PACKET_API_KEY (hai_tf-…)
+/zim-dashpacket              # switch; lands on the catalogue's default
+/dashpacket-models           # the live catalogue
+/model                       # every chat model, tools-capable first
+```
+
+Measured 2026-12-01: **4 catalogue entries, all `status: "ready"` and
+`serving: true`, 2 of them tools-capable.** The catalogue is unusually rich for
+its size — every entry carries a `hai` block with `supports_tools`,
+`context_length`, `status`, `serving` and `modalities` — so the window and the
+tool flag are measurements here rather than the guesses the thinner gateways
+force. `deepseek-ai-deepseek-v4-1-flash-1017` has a **1M window** and answered a
+real tool-using turn in 1.6s; `qwen-qwen2-5-1-5b-instruct` has 32K.
+
+**Every chat model is offered, tools-capable or not.** That is the one place
+this source deliberately differs from TryFlama and Gemini, which hide a model
+that cannot call a tool. The catalogue is honest about `supports_tools`, so a
+model without it is *shown* with a `no tools` note rather than hidden — hiding
+it would leave you wondering why a model the provider's own page advertises is
+missing from `/models`. A model without tool support cannot drive the agent
+loop, and the note is what says so.
+
+**No price is published anywhere.** The catalogue carries no rate on any entry,
+and the provider's own Token Factory page says the models are "free at launch
+(one month), then billed per 1M tokens" without publishing the post-launch
+figure. So `free` here is an *account* property — the launch window — not a
+per-model one, exactly as NVIDIA's means its developer allowance and InferX's
+means its tenant quota. `/model` and `/cost` therefore read `free (launch)`
+rather than a dollar figure nothing here can know, and a cold cache answers the
+same instead of falling through to the estimate table.
+
+The catalogue is **key-gated**, and it says so in two different ways: with no
+credential at all it answers `403 {"error": {"message": "Request blocked by
+security policy"}}` — a gateway-level block, not a clean 401 — and with a
+*wrong* key it answers `401 {"error": {"code": "invalid_api_key"}}`. The two
+mean different things, so the harness reports them differently: 403 is "no key
+reached the route", 401 is "the key was refused". Either way one read-only GET
+proves the credential without spending a token, and `/dashpacket-api-setup`
+runs it for you. The key is stored in `~/.zimzilla/dashpacket/source` (mode
+600), never echoed.
+
+Reasoning arrives as `reasoning_content` — the spelling the transport already
+reads, so `/think` works here with no change — and it is billed against
+`max_tokens`: a `max_tokens: 16` request came back with 16 reasoning tokens and
+a null `content`. The harness's `reasoning_exhausted` retry covers that. Tool
+calls round-trip on `/v1/chat/completions` with a parsed `function.arguments`,
+which is what makes this a route the agent loop can drive.
 
 Token Juice is a direct route and nothing else: `/zim-source` lists it with
 `direct` where the others show a port, because there is no proxy to report on.
@@ -2271,6 +2330,9 @@ startup and then ignored. Rename it to `allow.yaml` or `out-of-scope.yaml`.
 | `/zim-tryflama` | switch upstream to TryFlama — direct, Chat Completions, **free or `Unlimited` ids only** |
 | `/tryflama-api-setup <key>` | store your TryFlama API key (`TRYFLAMA_API_KEY`) |
 | `/tryflama-models` | the live catalog — free and `Unlimited` ids, tools-capable first |
+| `/zim-dashpacket` | switch upstream to Packet.ai Token Factory — direct, Chat Completions, **every chat model it serves** |
+| `/dashpacket-api-setup <key>` | store your Packet.ai key (`PACKET_API_KEY`, `hai_tf-…`) |
+| `/dashpacket-models` | the live catalog — every chat model, tools-capable first |
 | `/zim-aihubmix` | switch upstream to AIHubMix — hosted, free models, native Messages |
 | `/aihubmix-api-setup <key>` | store your AIHubMix API key |
 | `/aihubmix-models` | the live free catalog — what is free and usable |
@@ -3778,6 +3840,7 @@ zimzilla/                     the package
   crownllm.py                 /zim-crownllm — :free-only catalogue, Chat Completions
   kenari.py                   /zim-kenari — pricing.free-only catalogue, Chat Completions
   tryflama.py                 /zim-tryflama — free-only catalogue, Chat Completions
+  dashpacket.py               /zim-dashpacket — Packet.ai Token Factory, Chat Completions
   connect.py                  /connect — generate/register MCP app bridges
   bridge.py                   the generated bridge's tools — Kdenlive MLT + desktop
   opencode.py                 /zim-opencode — the proxy pool, rotation, and the launch
@@ -3835,6 +3898,7 @@ python tests/test_numes.py         # /zim-numes — free-only catalogue, profile
 python tests/test_crownllm.py      # /zim-crownllm — :free-only catalogue, profile, paid ids excluded
 python tests/test_kenari.py        # /zim-kenari — pricing.free-only catalogue, profile, RPM errors
 python tests/test_tryflama.py      # /zim-tryflama — four free spellings, price map, provider pacing
+python tests/test_dashpacket.py    # /zim-dashpacket — key-gated catalogue, 403 vs 401, no price
 python tests/test_image_pane.py    # show_image — half-block renderer, pane controls, tool
 python tests/test_connect.py       # /connect — bridge generation, MCP handshake, Kdenlive render
 python tests/test_voice.py         # launch greeting, idle recap, redaction, wiring

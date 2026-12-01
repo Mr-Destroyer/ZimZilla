@@ -234,6 +234,21 @@ NVIDIA_DIRECT = DirectRoute(base_url="https://integrate.api.nvidia.com/v1")
 #: this harness drives is the OpenAI one. See :mod:`zimzilla.tryflama`.
 TRYFLAMA_DIRECT = DirectRoute(base_url="https://ai.tryflama.com/v1")
 
+#: Packet.ai Token Factory's route, declared rather than read from a proxy
+#: config.
+#:
+#: ``api.packet.ai/v1`` speaks Chat Completions itself, so — like Token Juice,
+#: NVIDIA and TryFlama — there is no LiteLLM hop and nothing to start. The alias
+#: map is empty on purpose: the catalogue's ids are already the ids that go on
+#: the wire (``deepseek-ai-deepseek-v4-1-flash-1017``,
+#: ``qwen-qwen2-5-1-5b-instruct``), so there is no proxy name to translate.
+#:
+#: Chat Completions rather than Messages is a measurement, not a preference:
+#: the endpoint is documented as OpenAI-compatible and a tool-using request
+#: answered ``finish_reason: "tool_calls"`` with parsed arguments on
+#: ``/v1/chat/completions``. See :mod:`zimzilla.dashpacket`.
+DASHPACKET_DIRECT = DirectRoute(base_url="https://api.packet.ai/v1")
+
 
 #: wandb's route, declared rather than read from a proxy config.
 #:
@@ -363,7 +378,7 @@ DEEPAI_DIRECT = DirectRoute(
 #: where they go.
 DIRECT_ONLY: frozenset[str] = frozenset({"logfare", "tokenjuice", "nvidia", "wandb",
                                          "inferx", "inferbase", "flex", "gemini",
-                                         "deepai", "tryflama"})
+                                         "deepai", "tryflama", "dashpacket"})
 
 #: Declared routes for the direct-only sources, keyed like ``MODELS_BY_KEY``.
 DECLARED_ROUTES: dict[str, DirectRoute] = {
@@ -377,6 +392,7 @@ DECLARED_ROUTES: dict[str, DirectRoute] = {
     "gemini": GEMINI_DIRECT,
     "deepai": DEEPAI_DIRECT,
     "tryflama": TRYFLAMA_DIRECT,
+    "dashpacket": DASHPACKET_DIRECT,
 }
 
 
@@ -783,6 +799,21 @@ TRYFLAMA_MODELS: tuple[str, ...] = (
     "gpt-oss-120b",
 )
 
+#: Packet.ai Token Factory's declared fallback — the chat ids, best first. The
+#: live catalogue is authoritative and replaces this as soon as the switch or a
+#: warm-up runs; this is what a cold cache offers, and it is ordered by window
+#: and tool support rather than by catalogue order.
+#:
+#: Every id here was being served when the catalogue was read on 2026-12-01. A
+#: cold cache that answers a delisted id is a first turn that 404s, so the list
+#: is what the live catalogue advertised when it was last checked.
+DASHPACKET_MODELS: tuple[str, ...] = (
+    "deepseek-ai-deepseek-v4-1-flash-1017",
+    "qwen-qwen2-5-1-5b-instruct",
+    "nvidia-deepseek-v4-1-flash-nvfp4",
+    "minimaxai-minimax-m3-1-flash",
+)
+
 MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "logfare": LOGFARE_MODELS,
     "tokenjuice": TOKENJUICE_MODELS,
@@ -797,6 +828,7 @@ MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "flex": FLEX_MODELS,
     "deepai": DEEPAI_MODELS,
     "tryflama": TRYFLAMA_MODELS,
+    "dashpacket": DASHPACKET_MODELS,
 }
 
 
@@ -933,6 +965,15 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
             # free, tools-capable ids — which is what `/model` must offer.
             from . import tryflama as tf_mod
             cached = tf_mod.cached_ids()
+            return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
+        if key == "dashpacket":
+            # Same shape again: the catalogue is key-gated (403 with no
+            # credential, 401 with a wrong one), so the generic probe would warm
+            # nothing. The module's own cache is filled by the switch and by
+            # /dashpacket-models, and it is every chat id the endpoint serves —
+            # which is what `/model` must offer.
+            from . import dashpacket as dp_mod
+            cached = dp_mod.cached_ids()
             return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
         from . import openai_compat as oa_mod
         probed = oa_mod.cached_ids(DECLARED_ROUTES[key].base_url)
@@ -1079,6 +1120,9 @@ def catalog_models(key: str) -> list | None:
     if key == "tryflama":
         from . import tryflama as tf_mod
         return tf_mod.cached_models()
+    if key == "dashpacket":
+        from . import dashpacket as dp_mod
+        return dp_mod.cached_models()
     return None
 
 
@@ -1224,6 +1268,21 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
             return (0.0, 0.0)
         from . import tryflama as tf_mod
         return tf_mod.price_for(model, cached)
+    if key == "dashpacket":
+        # The catalogue publishes no price at all — there is no rate on any
+        # entry — and the provider's own page says Token Factory is free at
+        # launch, then billed per 1M tokens without publishing the rate. So a
+        # catalogue entry is (0, 0) warm or cold, and a cold cache must not fall
+        # through to the estimate table: the default model is a catalogue id the
+        # table has never heard of, and billing it at DEFAULT_PRICE ($1/$3) is
+        # the exact discrepancy this function exists to prevent. An id the
+        # catalogue does not know answers None, which is the honest answer for
+        # a model nothing here can price.
+        cached = catalog_models(key)
+        if not cached:
+            return (0.0, 0.0)
+        from . import dashpacket as dp_mod
+        return dp_mod.price_for(model, cached)
     if key == "unrestricted":
         # NOT the NVIDIA case: this catalogue publishes real dollars per million
         # tokens, so a warm cache prices a model exactly and must be believed
@@ -1455,6 +1514,14 @@ def _profile_candidates(key: str) -> list[Path]:
         return [
             ZIMZILLA_HOME / "tryflama" / "source",
         ]
+    if key == "dashpacket":
+        # No credential ships, and none could: a Packet.ai key is the
+        # operator's own. Until /dashpacket-api-setup writes this file the
+        # source is not discovered, which is what makes /zim-dashpacket name the
+        # setup command instead of failing at request time.
+        return [
+            ZIMZILLA_HOME / "dashpacket" / "source",
+        ]
     if key == "flex":
         # The one source whose profile is NOT a credential: the playground
         # authenticates nothing, so this file records the route and the model.
@@ -1583,6 +1650,14 @@ def discover() -> dict[str, Source]:
     tryflama = _build("tryflama", "TryFlama", 0, "deepseek-v4.1-flash-1017")
     if tryflama:
         found["tryflama"] = tryflama
+    # And Packet.ai Token Factory: direct-only, and — like InferX, Gemini and
+    # TryFlama — its catalogue is key-gated, so without a profile there is
+    # nothing to list and the route is absent until /dashpacket-api-setup has
+    # run.
+    dashpacket = _build("dashpacket", "Packet.ai", 0,
+                        "deepseek-ai-deepseek-v4-1-flash-1017")
+    if dashpacket:
+        found["dashpacket"] = dashpacket
     return found
 
 
@@ -1626,7 +1701,8 @@ def switchable(exclude: str | None = None) -> list[str]:
                 "coarena",
                 "infronai",
                 "iteracompute", "antseed", "nvidia", "tokenjuice", "logfare",
-                "wandb", "inferx", "inferbase", "flex", "tryflama"):
+                "wandb", "inferx", "inferbase", "flex", "tryflama",
+                "dashpacket"):
         if key == exclude or key in UNDER_CONSTRUCTION:
             continue
         if key in found:
@@ -1677,6 +1753,7 @@ def _gateway_module(key: str):
     from . import crownllm as cl_mod
     from . import kenari as kn_mod
     from . import tryflama as tf_mod
+    from . import dashpacket as dp_mod
     from . import wandb as wb_mod
     return {
         "openrouter": or_mod, "unorouter": uno_mod, "aihubmix": ah_mod,
@@ -1685,7 +1762,7 @@ def _gateway_module(key: str):
         "wandb": wb_mod, "inferx": ix_mod, "inferbase": ib_mod,
         "flex": flex_mod, "gemini": gm_mod, "unrestricted": unr_mod,
         "respan": rp_mod, "numes": nm_mod, "crownllm": cl_mod,
-        "kenari": kn_mod, "tryflama": tf_mod,
+        "kenari": kn_mod, "tryflama": tf_mod, "dashpacket": dp_mod,
     }.get(key)
 
 
@@ -1752,7 +1829,7 @@ BUILTIN_KEYS = frozenset({"tokenharbour", "openrouter", "unorouter", "antseed",
                           "aihubmix", "beatapi", "moonmath", "coarena", "wandb",
                           "inferx", "inferbase", "flex", "unrestricted",
                           "respan", "numes", "crownllm", "kenari",
-                          "tryflama"})
+                          "tryflama", "dashpacket"})
 
 
 def current_key() -> str | None:
@@ -1822,6 +1899,7 @@ def active_key(base_url: str) -> str | None:
     from . import kenari as kn_mod
     from . import deepcode as deepai_mod
     from . import tryflama as tf_mod
+    from . import dashpacket as dp_mod
     from . import wandb as wb_mod
     if th_mod.is_tokenharbour(base_url):
         return "tokenharbour"
@@ -1905,6 +1983,11 @@ def active_key(base_url: str) -> str | None:
     # environment profile has no file for discover() to find.
     if tf_mod.is_tryflama(base_url):
         return "tryflama"
+    # And Packet.ai, reached directly and identified by host for the same
+    # reason: there is no port to match on, and a session launched from an
+    # environment profile has no file for discover() to find.
+    if dp_mod.is_dashpacket(base_url):
+        return "dashpacket"
     # Checked before the port match, and by port rather than by name: the buyer
     # hands out a plain http://localhost:8377 with no "antseed" in it, and the
     # regex below would otherwise find port 8377, miss it in source_for_port()

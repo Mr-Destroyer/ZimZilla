@@ -849,11 +849,14 @@ def test_tui_surfaces() -> None:
     check("tui: the status pane lists it",
           '("inferbase", ib_mod, "Inferbase", "/inferbase-api-setup")' in app_src)
     # Matched on the branch rather than on its exact tuple: the tuple grows
-    # every time a direct source is added (flex was the next one), and an
-    # assertion on the literal text fails on an unrelated addition instead of
-    # on the regression it is here to catch.
+    # every time a direct source is added (flex was the next one, then
+    # tryflama, then dashpacket), and an assertion on the literal text fails on
+    # an unrelated addition instead of on the regression it is here to catch.
+    # So the test asks whether "inferbase" is a member of the direct-row tuple
+    # at all, not whether it happens to be the last one.
+    _direct_row = app_src.split('elif _kind in (', 1)[-1].split('):', 1)[0]
     check("tui: the status pane prints direct, not a port",
-          '_kind in (' in app_src and '"inferbase")' in app_src
+          '"inferbase"' in _direct_row
           and 't.append(f"{\'direct\':<7}{_label:<12} "' in app_src)
     check("tui: the model picker reads its catalog",
           'if active == "inferbase" else None' in app_src)

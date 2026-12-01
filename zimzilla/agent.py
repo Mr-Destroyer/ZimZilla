@@ -360,6 +360,11 @@ _CREDENTIAL_PROFILES = (
     # Direct-only, like NVIDIA and InferX: reached over Chat Completions with no
     # proxy, and the key is the operator's own. /tryflama-api-setup writes it.
     ("tryflama", "TryFlama", "TRYFLAMA_API_KEY"),
+    # Direct-only, like TryFlama one line up: reached over Chat Completions with
+    # no proxy, and the key is the operator's own. /dashpacket-api-setup writes
+    # it. The variable is the provider's own spelling — its example reads
+    # PACKET_API_KEY — and the module accepts either.
+    ("dashpacket", "Packet.ai", "PACKET_API_KEY"),
     ("ldxhub", "LDXHub", "LDXHUB_API_KEY"),
     ("shodan", "Shodan", "SHODAN_API_KEY"),
 )

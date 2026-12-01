@@ -153,6 +153,13 @@ OPENAI_HOSTS = (
     # surface exists there and does not carry tools (measured), so the OpenAI
     # one is the route this harness drives. See :mod:`zimzilla.tryflama`.
     "ai.tryflama.com",
+    # Packet.ai's Token Factory. Its base is ``/v1``, so the path rule would
+    # already resolve it — naming the host keeps a bare ``https://api.packet.ai``
+    # from being read as an Anthropic endpoint by a future heuristic. The
+    # endpoint is documented as OpenAI-compatible and a tool-using request
+    # round-tripped on ``/v1/chat/completions`` (measured). See
+    # :mod:`zimzilla.dashpacket`.
+    "api.packet.ai",
     # Gemini's OpenAI-compatible surface. Its base is ``/v1beta/openai``, not
     # ``/v1``, so the path rule below would append a second path and 404. See
     # :mod:`zimzilla.gemini`.
