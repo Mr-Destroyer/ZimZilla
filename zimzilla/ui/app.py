@@ -3547,7 +3547,8 @@ class ZimZillaApp(App):
                                         inf_catalog, nv_catalog, mm_catalog,
                                         co_catalog, ix_catalog, ib_catalog,
                                         unr_catalog, resp_catalog, nm_catalog,
-                                        cl_catalog, kn_catalog, dc_catalog)
+                                        cl_catalog, kn_catalog, dc_catalog,
+                                        tf_catalog)
                 t.append(note + "\n", style=p.dim)
             t.append("\n  usage: /model <name>\n", style=p.dim)
             # Say how current the list is, not merely that one exists. A cache
@@ -3605,12 +3606,13 @@ class ZimZillaApp(App):
             elif active == "tryflama":
                 t.append(
                     f"  catalog {_catalog_clause(tf_mod.catalog_age(), tf_mod.CACHE_TTL)}"
-                    " — only free ids are offered (a :free or -free suffix, or "
-                    "the bare\n  ids free / free-ai); paid ids cannot be "
-                    "selected. The catalogue is\n  key-gated, so /tryflama-models "
-                    "needs the key first. Free models are\n  provider-paced — a "
-                    "429 is the provider, not the key\n",
-                    style=p.dim)
+                    " — free is one of four measured things: a :free or -free "
+                    "suffix, the\n  bare ids free / free-ai, the site's Unlimited "
+                    "badge, or a published\n  price of 0 in and 0 out. Anything "
+                    "metered cannot be selected. The\n  chat catalogue is "
+                    "key-gated, so /tryflama-models needs the key first.\n  Free "
+                    "models are provider-paced — a 429 is the provider, not the "
+                    "key\n", style=p.dim)
             elif active == "crownllm":
                 t.append(
                     f"  catalog {_catalog_clause(cl_mod.catalog_age(), cl_mod.CACHE_TTL)}"
@@ -4030,7 +4032,7 @@ class ZimZillaApp(App):
                     ix_catalog=None, ib_catalog=None,
                     unr_catalog=None, resp_catalog=None,
                     nm_catalog=None, cl_catalog=None, kn_catalog=None,
-                    dc_catalog=None) -> str:
+                    dc_catalog=None, tf_catalog=None) -> str:
         """The price/context note beside a model in /model.
 
         TokenHarbour's catalog is authoritative for its own models — it is the
@@ -4108,10 +4110,21 @@ class ZimZillaApp(App):
             # print $1.00/$3.00 beside a model that costs nothing.
             return "free (dev tier)"
         if tf_mod.is_tryflama(self.cfg.base_url):
-            # Same reasoning as the NVIDIA and InferX branches above: the
-            # catalogue publishes no price at all, so the estimate table would
-            # be printing a figure nothing here can know. A free id is free; a
-            # paid id is unpriced rather than guessed at.
+            # The catalogue publishes no price on the Chat Completions route,
+            # so the estimate table would be printing a figure nothing here can
+            # know. The *site* price map does publish one, and when that is warm
+            # it answers — which is the whole point for the ids carrying no
+            # `:free` suffix: `deepseek-v4.1-flash-1017` is badged Unlimited and
+            # priced 0/0, and a bare id test would call it unpriced.
+            found = tf_mod.model_for(name, tf_catalog)
+            if found is not None and found.unlimited:
+                return "unlimited"
+            if found is not None and found.free:
+                return "free"
+            if found is not None and (found.price_in is not None
+                                      or found.price_out is not None):
+                return (f"${found.price_in or 0:g}/${found.price_out or 0:g} "
+                        "per Mtok")
             return "free" if tf_mod.is_free_id(name) else "unpriced"
         if ix_mod.is_inferx(self.cfg.base_url):
             # Same reasoning as the NVIDIA branch above: the call is covered by
@@ -6630,12 +6643,14 @@ class ZimZillaApp(App):
                          "ceiling\n", style=p.dim)
                 t.append("  note:        ", style=p.dim)
                 t.append(
-                    "only free ids are offered — a :free or -free suffix, or "
-                    "the bare\n               ids free / free-ai — so /model "
-                    "cannot land on a paid id. The\n               catalogue "
-                    "is key-gated, so /tryflama-models needs the key first.\n"
-                    "               Free models are provider-paced: a 429 is "
-                    "the provider, not\n               the key\n", style=p.dim)
+                    "free is one of four measured things — a :free or -free "
+                    "suffix, the bare\n               ids free / free-ai, the "
+                    "site's Unlimited badge, or a published\n               "
+                    "price of 0 in and 0 out — so /model cannot land on a "
+                    "metered id.\n               The chat catalogue is "
+                    "key-gated, so /tryflama-models needs the\n               "
+                    "key first. Free models are provider-paced: a 429 is the "
+                    "provider,\n               not the key\n", style=p.dim)
             if kind == "inferbase":
                 t.append("  get a key at  ", style=p.dim)
                 t.append("https://inferbase.ai (Gateway › API keys)\n",
@@ -7432,8 +7447,8 @@ class ZimZillaApp(App):
             # Key-gated, like Gemini's: the Models route answers 401 without a
             # credential, so there is nothing to list before the key exists.
             # `usable_free_models` rather than `free_models`: the pane it feeds
-            # is titled FREE MODELS and the catalogue also lists 72 paid ids,
-            # which answer 200 and spend money.
+            # is titled FREE MODELS, and "free" here now spans the price
+            # catalogue too, so the filter is what keeps a metered id out.
             creds = tf_mod.load_credentials()
             if creds is None:
                 return None, "no key — set one with /tryflama-api-setup <key>"
@@ -7541,12 +7556,16 @@ class ZimZillaApp(App):
                     "  balance even for a $0 model)\n", style=p.dim)
             if kind == "tryflama":
                 t.append(
-                    "  (only free ids that can call a tool are listed — a :free "
-                    "or -free\n  suffix, or the bare ids free / free-ai. The "
-                    "catalogue is key-gated,\n  so this needs a key; an empty "
-                    "list means no free tools-capable model\n  is on offer "
-                    "right now — not that the source is broken. Free models\n"
-                    "  are provider-paced: a 429 is the provider, not the "
+                    "  (only free ids that can call a tool are listed. Free is "
+                    "one of four\n  measured things: a :free or -free suffix, "
+                    "the bare ids free / free-ai,\n  the site's Unlimited "
+                    "badge, or a published price of 0 in AND 0 out in\n  its "
+                    "/api/models catalogue — which is where the deepseek ids "
+                    "come from,\n  since they carry no suffix at all. The chat "
+                    "catalogue is key-gated, so\n  this needs a key; an empty "
+                    "list means no free tools-capable model is\n  on offer "
+                    "right now — not that the source is broken. Free models "
+                    "are\n  provider-paced: a 429 is the provider, not the "
                     "key)\n", style=p.dim)
             if kind == "respan":
                 t.append(
@@ -7726,11 +7745,12 @@ class ZimZillaApp(App):
                 "A paid id cannot be selected\n", style=p.dim)
         if kind == "tryflama":
             t.append(
-                "  free = a :free or -free suffix, or the bare ids free / "
-                "free-ai · 15 of 87\n  catalogue entries at the time of "
-                "writing. The catalogue publishes a window,\n  an output "
-                "ceiling and a tool flag per entry, so the columns are\n"
-                "  measurements rather than estimates\n", style=p.dim)
+                "  free = a :free or -free suffix, the bare ids free / free-ai, "
+                "the site's\n  Unlimited badge, or a published price of 0 in AND "
+                "0 out · 40 of 54 API\n  entries and 26 of them tools-capable on "
+                "2026-12-01. The suffix alone\n  was the whole rule until then, "
+                "which is why the deepseek ids — no\n  suffix, priced 0, badged "
+                "Unlimited — were missing from this list\n", style=p.dim)
             t.append(
                 "  tools-capable only: a free model that cannot call a tool "
                 "cannot drive\n  this harness's agent loop, so it is not "

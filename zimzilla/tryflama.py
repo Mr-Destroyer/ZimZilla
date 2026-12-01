@@ -1,5 +1,36 @@
 """TryFlama — a hosted OpenAI-compatible gateway, as a free-only source.
 
+**"Free" is read three ways, and the suffix is only the first of them.**
+
+The 2026-11-30 measurements in this file were right about the shape of the
+place and wrong about the spelling: the ids this module shipped against
+(``deepseek-v4.1-flash-free``, ``deepseek-v4.1-flash-1017-free``,
+``north-mini-code:free``) were delisted within days, while the free ids the
+site has advertised all along carry **no marker in the id at all**. So the
+suffix test is kept, and two more measured sources are added beside it:
+
+* **A published price of zero.** ``GET /api/models`` — the catalogue the
+  website renders, public, 98 entries against the API's 54 — publishes
+  ``input_price_per_mtok`` and ``output_price_per_mtok`` on every entry. That
+  is the provider's own answer to "does this cost me anything", and it is
+  strictly better evidence than an id suffix. (:func:`fetch_prices`.)
+* **The ``Unlimited`` badge**, which the site attaches to exactly two entries
+  (``deepseek-v4.1-flash-pro`` and ``deepseek-v4.1-flash-1017``) and which the
+  API catalogue cannot express at all. Those two are also the only entries
+  carrying a ``credit`` — a donated upstream key — which is what makes them
+  answer while the rest of the free tier returns ``429 concurrency_limit``.
+
+Measured on 2026-12-01: ``deepseek-v4.1-flash-1017`` and its five routing
+variants answered a real chat turn in ~1.1–2.6s and are priced 0/0 on the site;
+none of them could be selected before this, because none of them has "free" in
+its id or its name.
+
+The cost of widening the rule is that a mis-read now *offers* a model instead
+of hiding one, so the price endpoint is treated as evidence that expires: it is
+stale after :data:`PRICE_TTL`, a fetch failure falls back to the suffix/name
+test alone, and a paid id can never be promoted by a missing answer.
+
+
 TryFlama (``https://ai.tryflama.com``, by the TryFlama non-profit) serves Chat
 Completions at ``/v1`` in front of a mixed lineup: DeepSeek, Google, NVIDIA,
 Zhipu, Moonshot, Qwen, OpenAI and its own "Tryflama Specials". Its own site
@@ -66,7 +97,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 ZIMZILLA_HOME = Path(os.environ.get("ZIMZILLA_HOME") or (Path.home() / ".zimzilla"))
@@ -78,6 +109,13 @@ DEFAULT_BASE_URL = f"https://{HOST}/v1"
 CATALOG_URL = f"{DEFAULT_BASE_URL}/models"
 CHAT_URL = f"{DEFAULT_BASE_URL}/chat/completions"
 
+#: The catalogue the **website** renders, which carries what the API one does
+#: not: a real price per million tokens on every entry, a ``badges`` list
+#: (``Unlimited``) and disabled/unavailable flags. Public — no key — and
+#: measured at 98 entries against the API's 54, because it includes the
+#: switched-off Gemini and image families the API route filters out.
+PRICE_URL = f"https://{HOST}/api/models"
+
 PROFILE = ZIMZILLA_HOME / "tryflama" / "source"
 
 #: TryFlama keys are issued as ``tf_sk_<hex>``. A hint for the confirmation
@@ -87,17 +125,25 @@ PROFILE = ZIMZILLA_HOME / "tryflama" / "source"
 KEY_PREFIX = "tf_sk_"
 KEY_RE = re.compile(r"^tf_sk_[A-Za-z0-9._\-]{16,200}$")
 
-#: The model a switch selects when the profile names none. It is a free id that
-#: answered a real tool-using turn on 2026-11-30, with a 198K window and a 65K
-#: output ceiling — not simply catalogue order, because most of the free
-#: lineup was provider-rate-limited at the time of writing.
-DEFAULT_MODEL = "deepseek-v4.1-flash-free"
+#: The model a switch selects when the profile names none. It is the id the
+#: site badges ``Unlimited``, priced 0 in / 0 out, with a 1M window and a 131K
+#: output ceiling — and it answered a real chat turn in 1.1s on 2026-12-01,
+#: while most of the rest of the free tier returned ``429 concurrency_limit``.
+#: Its predecessor here, ``deepseek-v4.1-flash-free``, was delisted from the
+#: catalogue but still answers as an upstream alias.
+DEFAULT_MODEL = "deepseek-v4.1-flash-1017"
 
 #: Free **and tools-capable** ids, best first — the cold-cache / offline
 #: fallback, and the same set ``/model`` offers. The live catalogue is
-#: authoritative; this is what a cold cache answers, ordered by what actually
-#: answered when the free tier was probed on 2026-11-30 (working ids first,
-#: then the ones that were only provider-paced).
+#: authoritative; this is what a cold cache answers.
+#:
+#: Re-measured on 2026-12-01, because five of the ids that used to be here were
+#: gone from the catalogue by then (``deepseek-v4.1-flash-free``,
+#: ``deepseek-v4.1-flash-1017-free``, ``north-mini-code:free``,
+#: ``dots-3-note-preview:free`` and both ``gemma-4-*`` ids, the last two of
+#: which the site also marks disabled). A cold cache that answers a delisted id
+#: is a first turn that 404s, so the list is what the live catalogue advertised
+#: when it was last checked — not what it advertised a fortnight ago.
 #:
 #: Tools-capable only, deliberately: a free id without tool support cannot
 #: drive this harness's agent loop, so offering one here would be offering
@@ -106,17 +152,15 @@ DEFAULT_MODEL = "deepseek-v4.1-flash-free"
 #: listed by ``/tryflama-models``, which is the screen that explains the
 #: difference.
 FREE_FALLBACK: tuple[str, ...] = (
-    "deepseek-v4.1-flash-free",
-    "deepseek-v4.1-flash-1017-free",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4-pro",
     "nemotron-3.5-lightning:free",
     "particle-1:free",
-    "north-mini-code:free",
-    "dots-3-note-preview:free",
     "ernie-5.5-flash-preview:free",
     "nemotron-3-ultra-550b-a55b:free",
     "nemotron-3-nano-omni-30b-a3b-reasoning:free",
-    "gemma-4-26b-a4b-it:free",
-    "gemma-4-31b-it:free",
+    "glm-5.3-flash",
+    "gpt-oss-120b",
 )
 
 #: A fetched catalogue older than this is refetched rather than trusted. The
@@ -124,6 +168,13 @@ FREE_FALLBACK: tuple[str, ...] = (
 #: the wrong list this picker exists to avoid.
 CACHE_TTL = 300.0
 TIMEOUT = 30.0
+
+#: A fetched price map older than this is refetched rather than trusted. Longer
+#: than :data:`CACHE_TTL` because prices move far less often than the lineup
+#: does, and this fetch exists to *promote* ids into the free list — a stale
+#: zero would offer a model that started charging, so it does expire, just not
+#: as fast as the catalogue it annotates.
+PRICE_TTL = 900.0
 
 #: The window to plan against when an entry publishes none. 128K is the modal
 #: value across the hosted chat models; the direction of the guess is
@@ -137,6 +188,12 @@ _FREE_ID_RE = re.compile(r"(?:^|[-:])free$", re.IGNORECASE)
 #: "free" as a whole word in the display name — which is how ``free-ai``
 #: ("Free AI") is caught, since its id does not end in either suffix.
 _FREE_NAME_RE = re.compile(r"\bfree\b", re.IGNORECASE)
+
+#: ``Unlimited`` in the site's ``badges`` list. It is the provider saying
+#: "there is no per-token meter on this one", which is the same proposition the
+#: ``:free`` suffix makes and the *only* spelling available for the ids that
+#: carry neither suffix — ``deepseek-v4.1-flash-1017`` among them.
+_UNLIMITED_BADGE = "unlimited"
 
 #: Ids that are in the catalogue but cannot answer a chat turn. The catalogue
 #: marks every one of them ``types: ["t2t"]``, so the type field cannot be used
@@ -179,15 +236,48 @@ class Model:
     input_modalities: tuple[str, ...] = ()
     output_modalities: tuple[str, ...] = ()
 
+    #: The site's own per-million-token price, as published by ``/api/models``.
+    #: ``None`` when nothing has been fetched — which is *not* the same as zero,
+    #: and is why :attr:`free` treats a missing price as no evidence rather than
+    #: as a free pass.
+    price_in: float | None = None
+    price_out: float | None = None
+    #: The site's badge list (``Official API``, ``Strategy``, ``Unlimited``).
+    badges: tuple[str, ...] = ()
+
+    @property
+    def unlimited(self) -> bool:
+        """Whether the site badges this model ``Unlimited``."""
+        return any(b.strip().lower() == _UNLIMITED_BADGE for b in self.badges)
+
+    @property
+    def priced_zero(self) -> bool:
+        """Whether the site publishes a price of 0 in *and* 0 out.
+
+        Both halves are required: a model free to read and charged to answer
+        would still bill a turn, which is the cost this source exists to avoid.
+        """
+        return self.price_in == 0 and self.price_out == 0
+
     @property
     def free(self) -> bool:
         """Whether this model costs the operator nothing.
 
-        TryFlama publishes no price at all — the catalogue carries no
-        ``pricing`` object — so "free" is read from the id and the name, which
-        is how the provider itself spells it. See :func:`is_free_id`.
+        Four spellings now, all measured against the provider's own catalogues:
+
+          1. a ``:free`` or ``-free`` suffix on the id;
+          2. the bare ids ``free`` / ``free-ai``, caught by display name;
+          3. the site's ``Unlimited`` badge;
+          4. a published price of 0 in and 0 out on ``/api/models``.
+
+        (3) and (4) are evidence that arrives later than the API catalogue, so
+        ``free`` is False for a model this descriptor knows nothing about —
+        never True by omission. Annotate with :func:`annotate_prices` to fill
+        them in.
         """
-        return is_free_id(self.id, self.name)
+        if is_free_id(self.id, self.name):
+            return True
+        return self.unlimited or self.priced_zero
 
     @property
     def chat(self) -> bool:
@@ -207,7 +297,17 @@ class Model:
     @property
     def blurb(self) -> str:
         """A one-line description for the picker."""
-        bits = ["free" if self.free else "paid"]
+        if self.unlimited:
+            # Say it plainly: this is the strongest guarantee the provider
+            # offers, and the reason the deepseek ids are worth preferring over
+            # a `:free` one of unknown health.
+            bits = ["unlimited"]
+        elif self.free:
+            bits = ["free"]
+        elif self.price_in is not None or self.price_out is not None:
+            bits = [f"${self.price_in or 0:g}/${self.price_out or 0:g} per Mtok"]
+        else:
+            bits = ["paid"]
         if self.context_length:
             bits.append(f"{self.context_length // 1000}k ctx")
         if self.vision:
@@ -225,6 +325,11 @@ class Model:
 
 
 _CACHE: dict[str, tuple[list[Model], float]] = {}
+
+#: The site price map — ``id -> (price_in, price_out, badges)`` — and when it
+#: was read. Separate from :data:`_CACHE` because it is keyed by nothing (the
+#: route is public) and expires on its own clock.
+_PRICES: tuple[dict[str, tuple[float | None, float | None, tuple[str, ...]]], float] | None = None
 
 
 def _host(base_url: str | None) -> str:
@@ -265,7 +370,7 @@ def looks_like_key(value: str) -> bool:
 
 
 def is_free_id(model_id: str, name: str = "") -> bool:
-    """Whether *model_id* is one of the ids TryFlama gives away.
+    """Whether *model_id* is free **by its id or display name**.
 
     Three spellings, all measured: a ``:free`` suffix
     (``gemma-4-26b-a4b-it:free``), a ``-free`` suffix
@@ -273,6 +378,12 @@ def is_free_id(model_id: str, name: str = "") -> bool:
     — the last of which is only recognisable from its display name ("Free AI").
     A paid entry carrying "free" in its name would be promoted by the name
     test, so the catalogue was checked: none does.
+
+    This is only the *cheapest* of the four free spellings. ``Unlimited`` ids
+    and ids published at 0/0 carry no such marker, and are recognised on the
+    :class:`Model` itself — see :attr:`Model.free`. Keeping this function narrow
+    is deliberate: it answers a question about a *string*, so it must not
+    pretend to know a price it was never given.
     """
     mid = (model_id or "").strip()
     if not mid:
@@ -452,6 +563,109 @@ def _parse(payload: dict) -> list[Model]:
     return out
 
 
+def _numf(value) -> float | None:
+    """A price as a float, or ``None`` when the entry publishes none.
+
+    ``None`` and ``0.0`` must not collapse into each other here: one means
+    "nothing is known about the price", the other means "it is free", and
+    :attr:`Model.free` turns on the difference.
+    """
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_prices(payload: dict) -> dict[str, tuple[float | None, float | None,
+                                                    tuple[str, ...]]]:
+    """The site catalogue as ``id -> (in, out, badges)``.
+
+    Only entries the site itself marks usable are kept: a ``disabled`` or
+    ``unavailable`` entry is listed on the website greyed out, and promoting one
+    would offer a model that cannot answer. Measured 2026-12-01 — all 36
+    disabled entries were the Gemini and image families, and none of them
+    appeared in the API catalogue either.
+    """
+    rows = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return {}
+    out: dict[str, tuple[float | None, float | None, tuple[str, ...]]] = {}
+    for entry in rows:
+        if not isinstance(entry, dict):
+            continue
+        mid = str(entry.get("id") or "").strip()
+        if not mid or entry.get("disabled") or entry.get("unavailable"):
+            continue
+        badges = entry.get("badges")
+        out[mid] = (
+            _numf(entry.get("input_price_per_mtok")),
+            _numf(entry.get("output_price_per_mtok")),
+            tuple(str(b) for b in badges) if isinstance(badges, list) else (),
+        )
+    return out
+
+
+def fetch_prices(*, timeout: float = TIMEOUT
+                 ) -> tuple[dict[str, tuple[float | None, float | None,
+                                           tuple[str, ...]]] | None, str]:
+    """Fetch the site's price map. Returns ``(prices, error)``.
+
+    ``/api/models`` is **public** — no credential — so this works before a key
+    exists and cannot be confused with a credential answer. It is also the only
+    route that publishes a price at all: ``GET /v1/models`` carries none, which
+    is what made the id suffix look like the only evidence available.
+
+    Like :func:`fetch_models`, a failure is returned rather than raised, and it
+    is *survivable*: without it the free test falls back to the suffix and the
+    display name, so the source lists fewer models rather than offering a paid
+    one.
+    """
+    global _PRICES
+    if _PRICES is not None and (time.monotonic() - _PRICES[1]) < PRICE_TTL:
+        return _PRICES[0], ""
+
+    req = urllib.request.Request(
+        PRICE_URL, headers={"accept": "application/json",
+                            "User-Agent": "zimzilla"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        return None, f"price catalogue answered HTTP {e.code}"
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return None, f"could not reach the {HOST} price catalogue: {e}"
+
+    prices = _parse_prices(payload)
+    if not prices:
+        return None, "the price catalogue was empty"
+    _PRICES = (prices, time.monotonic())
+    return prices, ""
+
+
+def annotate_prices(models: list[Model] | None) -> list[Model] | None:
+    """Return *models* with the site's price and badges attached.
+
+    A model the site does not list keeps the nulls :func:`_parse` gave it, which
+    leaves it recognised by its id and name only — the pre-2026-12-01 behaviour,
+    rather than a promotion on no evidence.
+    """
+    if not models:
+        return models
+    prices, _err = fetch_prices()
+    if not prices:
+        return models
+    out: list[Model] = []
+    for m in models:
+        hit = prices.get(m.id)
+        if hit is None:
+            out.append(m)
+            continue
+        out.append(replace(m, price_in=hit[0], price_out=hit[1], badges=hit[2]))
+    return out
+
+
 def fetch_models(token: str = "", *, timeout: float = TIMEOUT,
                  use_cache: bool = True) -> tuple[list[Model] | None, str]:
     """Fetch TryFlama's model catalogue. Returns ``(models, error)``.
@@ -463,6 +677,11 @@ def fetch_models(token: str = "", *, timeout: float = TIMEOUT,
     not reach TryFlama" rather than take the session down. ``models`` is
     ``None`` on failure, ``[]`` for a genuinely empty catalogue — the caller
     can tell the two apart.
+
+    Every entry is annotated with the site's price and badges before it is
+    cached, because that is what decides ``free`` for the ids carrying no
+    suffix. The annotation is best-effort — an unreachable ``/api/models``
+    leaves the answer narrower, never wrong.
     """
     token = (token or "").strip()
     if use_cache:
@@ -482,7 +701,7 @@ def fetch_models(token: str = "", *, timeout: float = TIMEOUT,
     except (urllib.error.URLError, OSError, ValueError) as e:
         return None, f"could not reach {HOST}: {e}"
 
-    models = _parse(payload)
+    models = annotate_prices(_parse(payload)) or []
     _CACHE[token] = (models, time.monotonic())
     return models, ""
 
@@ -506,7 +725,9 @@ def usable_free_models(token: str = "", **kw) -> tuple[list[Model] | None, str]:
     ``/models`` would be offering something that fails on the first turn. The
     catalogue publishes the flag honestly here — unlike AIHubMix and BeatAPI,
     which leave it null on models that do call tools — so the filter is safe to
-    apply. Measured on 2026-11-30: 15 free ids, 10 of them tools-capable.
+    apply. Measured on 2026-12-01: 40 free ids, 26 of them tools-capable — the
+    set grew from 15 when the ``Unlimited`` ids and the 0-priced ids started
+    counting as free.
     """
     models, err = free_models(token, **kw)
     if models is None:
@@ -567,8 +788,15 @@ def catalog_age() -> float | None:
 
 
 def clear_cache() -> None:
-    """Drop every cached catalogue. Called when the key changes."""
+    """Drop every cached catalogue and the site price map.
+
+    Both, because the price map is what decides ``free`` for the ids carrying no
+    suffix: a key change that cleared the catalogue but left the prices would be
+    a cache half-refreshed. Called when the key changes.
+    """
+    global _PRICES
     _CACHE.clear()
+    _PRICES = None
 
 
 def model_for(model: str, models: list[Model] | None) -> Model | None:
@@ -584,14 +812,18 @@ def price_for(model: str, models: list[Model] | None) -> tuple[float, float] | N
     """``(in, out)`` per Mtok for *model*, when the catalogue knows it.
 
     ``(0.0, 0.0)`` for a free entry, which is what makes ``/model`` and
-    ``/cost`` read ``free``. ``None`` for a paid id: the catalogue publishes no
-    price at all, so the honest answer is this harness's labelled estimate
-    rather than an invented zero.
+    ``/cost`` read ``free``. A *priced* entry answers its published rate, and
+    only an id neither catalogue has heard of answers ``None`` — the honest
+    answer for something nothing here can price.
     """
     found = model_for(model, models)
     if found is None:
         return None
-    return (0.0, 0.0) if found.free else None
+    if found.free:
+        return (0.0, 0.0)
+    if found.price_in is not None or found.price_out is not None:
+        return (found.price_in or 0.0, found.price_out or 0.0)
+    return None
 
 
 def default_free_model(*, timeout: float = 8.0) -> str:

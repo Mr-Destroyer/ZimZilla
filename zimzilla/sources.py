@@ -766,20 +766,21 @@ DEEPAI_MODELS: tuple[str, ...] = (
 
 #: TryFlama's declared fallback — the free ids, best first. The live catalogue
 #: is authoritative and replaces this as soon as the switch or a warm-up runs;
-#: this is what a cold cache offers, and it is ordered by what actually answered
-#: when the free tier was probed on 2026-11-30 rather than by catalogue order.
+#: this is what a cold cache offers. Re-measured on 2026-12-01: five of the ids
+#: that used to be here had been delisted, and the two ``Unlimited`` deepseek
+#: ids — which carry no "free" in the id at all — had become the best of the
+#: free tier. Keep this in step with ``tryflama.FREE_FALLBACK``; the test suite
+#: asserts the two are equal.
 TRYFLAMA_MODELS: tuple[str, ...] = (
-    "deepseek-v4.1-flash-free",
-    "deepseek-v4.1-flash-1017-free",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4-pro",
     "nemotron-3.5-lightning:free",
     "particle-1:free",
-    "north-mini-code:free",
-    "dots-3-note-preview:free",
     "ernie-5.5-flash-preview:free",
     "nemotron-3-ultra-550b-a55b:free",
     "nemotron-3-nano-omni-30b-a3b-reasoning:free",
-    "gemma-4-26b-a4b-it:free",
-    "gemma-4-31b-it:free",
+    "glm-5.3-flash",
+    "gpt-oss-120b",
 )
 
 MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
@@ -1210,21 +1211,19 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
         # these ids, and bill a free model at DEFAULT_PRICE ($1/$3).
         return (0.0, 0.0)
     if key == "tryflama":
-        # The catalogue publishes no price at all — there is no ``pricing``
-        # object on any entry — so "free" is read from the id and the name, and
-        # a free id is (0, 0) warm or cold. A cold cache must not fall through
-        # to the estimate table either: the default model is a free one, and
-        # billing it at DEFAULT_PRICE ($1/$3) is the exact discrepancy this
-        # function exists to prevent. A *paid* id answers None, which is the
-        # honest answer for a model nothing here can price.
+        # The Chat Completions catalogue publishes no price at all — there is no
+        # ``pricing`` object on any entry — but the *site* catalogue does, and
+        # `fetch_models` annotates every entry with it. So a free id is (0, 0)
+        # warm or cold, and a paid id answers its published rate once the price
+        # map is warm. A cold cache must not fall through to the estimate table
+        # either: the default model is a free one, and billing it at
+        # DEFAULT_PRICE ($1/$3) is the exact discrepancy this function exists to
+        # prevent.
         cached = catalog_models(key)
         if not cached:
             return (0.0, 0.0)
         from . import tryflama as tf_mod
-        found = tf_mod.model_for(model, cached)
-        if found is None:
-            return None
-        return (0.0, 0.0) if found.free else None
+        return tf_mod.price_for(model, cached)
     if key == "unrestricted":
         # NOT the NVIDIA case: this catalogue publishes real dollars per million
         # tokens, so a warm cache prices a model exactly and must be believed
@@ -1581,7 +1580,7 @@ def discover() -> dict[str, Source]:
     # And TryFlama: direct-only, and — like InferX and Gemini — its catalogue is
     # key-gated, so without a profile there is nothing to list and the route is
     # absent until /tryflama-api-setup has run.
-    tryflama = _build("tryflama", "TryFlama", 0, "deepseek-v4.1-flash-free")
+    tryflama = _build("tryflama", "TryFlama", 0, "deepseek-v4.1-flash-1017")
     if tryflama:
         found["tryflama"] = tryflama
     return found

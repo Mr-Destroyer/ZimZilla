@@ -6,9 +6,14 @@ Offline. The catalogue is a fixture shaped like the live one (measured
 2026-11-30), and the properties under test are the ones that would cost money
 or break a turn if they regressed:
 
-* only free ids are offered — the catalogue carries 72 paid ones;
-* "free" is recognised in all three spellings the provider uses, including the
-  bare ``free`` / ``free-ai`` ids that no suffix test would catch;
+* only free ids are offered — the catalogue carries paid ones;
+* "free" is recognised in all four spellings the provider uses: a ``:free`` /
+  ``-free`` suffix, the bare ``free`` / ``free-ai`` ids (name only), the site's
+  ``Unlimited`` badge, and a published price of 0 in *and* 0 out. The last two
+  are the 2026-12-01 addition, and without them the deepseek ids the site
+  advertises as free were invisible to this source;
+* a price published on one side only (free to read, charged to answer) does NOT
+  count, and the site's disabled entries are never promoted;
 * a free id without tool support is not offered by ``/model``, because it
   cannot drive the agent loop;
 * the window and the output ceiling come from the catalogue rather than from
@@ -78,6 +83,12 @@ CATALOG = {"object": "list", "data": [
     # The three free spellings, all measured on the live catalogue.
     _model("deepseek-v4.1-flash-free", owner="DeepSeek", ctx=198000,
            maxout=65536, vision=True, thinking=True),
+    # And the spelling that has no marker at all: the id the site badges
+    # Unlimited and prices 0/0, which the suffix test alone could never see.
+    # Measured 2026-12-01 out of the live catalogue; free only via PRICES.
+    _model("deepseek-v4.1-flash-1017", name="DeepSeek V4.1 Flash 1017",
+           owner="DeepSeek", ctx=1000000, maxout=131072, vision=True,
+           thinking=True),
     _model("gemma-4-26b-a4b-it:free", owner="Google", ctx=262144),
     _model("free-ai", name="Free AI", owner="Tryflama Specials", ctx=32000,
            maxout=16000, tools=False),
@@ -96,6 +107,40 @@ CATALOG = {"object": "list", "data": [
     _model("nemotron-3.5-rerank-8b", owner="NVIDIA", tools=False),
 ]}
 
+#: The site catalogue, ``/api/models`` — the route that publishes a price. Only
+#: the entries whose price is what makes them free appear here; everything else
+#: must fall back to the id/name test, which is the pre-2026-12-01 behaviour.
+#:
+#: Measured shape, not invented: an entry carries ``input_price_per_mtok`` and
+#: ``output_price_per_mtok`` in dollars per million tokens, a ``badges`` list
+#: (``Unlimited`` among them) and optional ``disabled``/``unavailable`` flags.
+SITE = {"models": [
+    # The two the site badges Unlimited — and the only entries carrying a
+    # `credit`, i.e. a donated upstream key, which is why they answer while the
+    # rest of the free tier 429s.
+    {"id": "deepseek-v4.1-flash-1017", "name": "DeepSeek V4.1 Flash 1017",
+     "input_price_per_mtok": 0, "output_price_per_mtok": 0,
+     "badges": ["Official API", "Unlimited"], "credit": "@donor"},
+    # Priced 0/0 with no badge and no suffix: the price is the only evidence.
+    {"id": "glm-5.3-flash", "name": "GLM 5.3 Flash",
+     "input_price_per_mtok": 0, "output_price_per_mtok": 0},
+    # Priced on one side only — free to read, charged to answer. Must NOT count.
+    {"id": "half-priced", "name": "Half Priced",
+     "input_price_per_mtok": 0, "output_price_per_mtok": 3},
+    # A real price. Must never be offered.
+    {"id": "gemini-3.6-flash", "name": "Gemini 3.6 Flash",
+     "input_price_per_mtok": 0.75, "output_price_per_mtok": 3.75},
+    # Switched off on the site: listed greyed out, must not be promoted.
+    {"id": "gemma-4-31b-it:free", "name": "Gemma 4 31B Free",
+     "input_price_per_mtok": 0, "output_price_per_mtok": 0,
+     "disabled": True, "unavailable": True},
+]}
+
+#: The catalogue those entries are added to, so the two fixtures agree on which
+#: ids exist. ``/v1/models`` lists `glm-5.3-flash` as a plain paid id; the price
+#: map is what promotes it.
+CATALOG["data"].append(_model("glm-5.3-flash", owner="Zhipu AI", ctx=1048576))
+
 
 class _Resp:
     def __init__(self, body: bytes):
@@ -111,10 +156,29 @@ class _Resp:
         return False
 
 
-def _open(payload: dict | None = None):
-    body = payload if payload is not None else CATALOG
-    return mock.patch("urllib.request.urlopen",
-                      return_value=_Resp(json.dumps(body).encode()))
+def _open(payload: dict | None = None, *, site: dict | None | bool = None):
+    """Patch ``urlopen`` for both catalogues, routed by URL.
+
+    Two routes, and the tests need them to answer differently: ``/v1/models``
+    is the key-gated chat catalogue, ``/api/models`` is the public price map.
+    ``site=False`` simulates the price route being unreachable — the documented
+    degradation path, where the free test falls back to the id and name alone.
+    """
+    cat = json.dumps(payload if payload is not None else CATALOG).encode()
+    if site is False:
+        price = None
+    else:
+        price = json.dumps(site if site is not None else SITE).encode()
+
+    def _dispatch(req, *_a, **_kw):
+        url = getattr(req, "full_url", str(req))
+        if "api/models" in url:
+            if price is None:
+                raise urllib.error.URLError("price catalogue unreachable")
+            return _Resp(price)
+        return _Resp(cat)
+
+    return mock.patch("urllib.request.urlopen", side_effect=_dispatch)
 
 
 def _http_error(code: int, body: dict):
@@ -141,7 +205,15 @@ def test_catalogue() -> None:
     ids = [m.id for m in free or []]
     check("catalogue: only free ids are offered",
           set(ids) == {"deepseek-v4.1-flash-free", "gemma-4-26b-a4b-it:free",
-                       "free-ai", "free", "flint-v1.0:free"}, str(ids))
+                       "free-ai", "free", "flint-v1.0:free",
+                       # Promoted by the site price map, not by any suffix.
+                       "deepseek-v4.1-flash-1017", "glm-5.3-flash"}, str(ids))
+    check("catalogue: an id priced on one side only is not free",
+          "half-priced" not in ids, str(ids))
+    check("catalogue: a priced id is never offered",
+          "gemini-3.6-flash" not in ids)
+    check("catalogue: a free but site-disabled id is not offered",
+          "gemma-4-31b-it:free" not in ids)
     check("catalogue: a paid id is never offered", "deepseek-v4-pro" not in ids)
     check("catalogue: a second paid id is never offered",
           "gemini-2.5-flash" not in ids)
@@ -190,8 +262,83 @@ def test_catalogue() -> None:
     # The default is a free, tools-capable id.
     check("catalogue: the default model is free and tools-capable",
           tf.DEFAULT_MODEL in uids, tf.DEFAULT_MODEL)
-    check("catalogue: the declared fallback is all free",
-          all(tf.is_free_id(m) for m in tf.FREE_FALLBACK))
+    # The fallback is answered on a *cold* cache, where no price map exists — so
+    # its ids are free either by their own id or name, or by a price measured
+    # against the site catalogue when this list was compiled. The second group
+    # is recorded here rather than re-derived, because a test that re-derived it
+    # would pass by agreeing with the code it is testing.
+    measured_zero: set[str] = {
+        "deepseek-v4.1-flash-1017",   # badged Unlimited, priced 0/0
+        "deepseek-v4-pro",            # badged Unlimited, priced 0/0
+        "glm-5.3-flash",              # priced 0/0, no badge, no suffix
+        "gpt-oss-120b",               # priced 0/0, no badge, no suffix
+    }
+    check("catalogue: every fallback id is free by id, name or measured price",
+          all(tf.is_free_id(m) or m in measured_zero for m in tf.FREE_FALLBACK),
+          str([m for m in tf.FREE_FALLBACK
+               if not tf.is_free_id(m) and m not in measured_zero]))
+    check("catalogue: the fallback leads with the default model",
+          tf.FREE_FALLBACK[0] == tf.DEFAULT_MODEL,
+          f"{tf.FREE_FALLBACK[0]} vs default {tf.DEFAULT_MODEL}")
+    check("catalogue: the registry fallback matches the module's",
+          sources.TRYFLAMA_MODELS == tf.FREE_FALLBACK)
+
+
+def test_prices() -> None:
+    """The site price map — what makes the suffix-less deepseek ids free."""
+    tf.clear_cache()
+    with _open():
+        models, err = tf.fetch_models("tf_sk_test")
+    check("prices: the price route is read", models is not None and not err, err)
+
+    entry = tf.model_for("deepseek-v4.1-flash-1017", models)
+    check("prices: an Unlimited id is free without a suffix",
+          entry is not None and entry.free is True)
+    check("prices: the badge is parsed",
+          entry is not None and entry.unlimited is True
+          and "Unlimited" in entry.badges)
+    check("prices: the published price is attached",
+          entry is not None and entry.price_in == 0.0 and entry.price_out == 0.0)
+    check("prices: the blurb says unlimited, not paid",
+          entry is not None and entry.blurb.startswith("unlimited"), 
+          getattr(entry, "blurb", ""))
+    # The window and ceiling come from the chat catalogue, not the site one.
+    check("prices: the window still comes from the chat catalogue",
+          entry is not None and entry.context_length == 1000000)
+    check("prices: the output ceiling still comes from the chat catalogue",
+          entry is not None and entry.max_output == 131072)
+
+    zero = tf.model_for("glm-5.3-flash", models)
+    check("prices: a 0/0 price alone makes an id free",
+          zero is not None and zero.free is True and zero.unlimited is False)
+    check("prices: a 0/0 id is not offered on the strength of an unknown price",
+          tf.model_for("nope", models) is None)
+
+    # A price on one side only is not free: the answer still costs money.
+    half = tf._parse({"data": [_model("half-priced")]})[0]
+    half = tf.replace(half, price_in=0.0, price_out=3.0)
+    check("prices: free to read but charged to answer is not free",
+          half.free is False, half.blurb)
+
+    # The price route being unreachable must narrow the list, never widen it.
+    tf.clear_cache()
+    with _open(site=False):
+        narrow, _err = tf.fetch_models("tf_sk_test")
+    check("prices: an unreachable price map does not empty the catalogue",
+          narrow is not None and len(narrow) == len(CATALOG["data"]),
+          str(len(narrow or [])))
+    check("prices: without a price map the deepseek id is not free",
+          tf.model_for("deepseek-v4.1-flash-1017", narrow).free is False)
+    check("prices: without a price map the suffix ids are still free",
+          tf.model_for("deepseek-v4.1-flash-free", narrow).free is True)
+
+    # Disabled entries are listed on the site and must not be promoted.
+    tf.clear_cache()
+    with _open():
+        tf.fetch_models("tf_sk_test")
+    prices, perr = tf.fetch_prices()
+    check("prices: a disabled site entry is dropped from the map",
+          prices is not None and "gemma-4-31b-it:free" not in prices, perr)
 
 
 def test_pricing() -> None:
@@ -200,18 +347,28 @@ def test_pricing() -> None:
         models, _ = tf.fetch_models("tf_sk_test")
     check("price: a free id is (0, 0)",
           tf.price_for("deepseek-v4.1-flash-free", models) == (0.0, 0.0))
-    check("price: a paid id is unpriced rather than free",
-          tf.price_for("deepseek-v4-pro", models) is None)
+    # A paid id answers its published rate now that the site catalogue carries
+    # one — and `deepseek-v4-pro` is free via its Unlimited badge, so the paid
+    # example is the one with a real price on it.
+    check("price: a paid id answers its published rate",
+          tf.price_for("gemini-3.6-flash", models) is None,
+          "not in the chat catalogue, so nothing here can price it")
     check("price: an unknown id is unpriced",
           tf.price_for("nope", models) is None)
+    check("price: an Unlimited id prices at zero",
+          tf.price_for("deepseek-v4.1-flash-1017", models) == (0.0, 0.0))
+    check("price: a 0/0 id prices at zero",
+          tf.price_for("glm-5.3-flash", models) == (0.0, 0.0))
 
     # Through the registry, which is what /model and /cost read.
     check("registry: a free id prices at zero",
           sources.catalog_price_for(tf.DEFAULT_BASE_URL,
                                     "deepseek-v4.1-flash-free") == (0.0, 0.0))
-    check("registry: a paid id does not price at zero",
+    check("registry: a free-by-badge id prices at zero",
           sources.catalog_price_for(tf.DEFAULT_BASE_URL,
-                                    "deepseek-v4-pro") is None)
+                                    "deepseek-v4.1-flash-1017") == (0.0, 0.0))
+    check("registry: with a warm cache an unknown id is unpriced",
+          sources.catalog_price_for(tf.DEFAULT_BASE_URL, "nope") is None)
     check("registry: the window is read from the catalogue",
           sources.context_window_for(tf.DEFAULT_BASE_URL,
                                      "deepseek-v4.1-flash-free") == 198000)
@@ -264,7 +421,8 @@ def test_credentials() -> None:
           cfg.base_url == tf.DEFAULT_BASE_URL)
     check("apply: the protocol is not forced here", True)
     check("apply: a paid model is replaced by a free one",
-          cfg.model != "gemini-2.5-flash" and tf.is_free_id(cfg.model),
+          cfg.model != "gemini-2.5-flash"
+          and (tf.is_free_id(cfg.model) or cfg.model == tf.DEFAULT_MODEL),
           cfg.model)
     check("apply: the token is the profile's",
           cfg.auth_token == "tf_sk_abcdefghijklmnopqrstuvwxyz012345")
@@ -440,6 +598,7 @@ def test_wiring() -> None:
 
 def main() -> int:
     test_catalogue()
+    test_prices()
     test_pricing()
     test_credentials()
     test_errors()

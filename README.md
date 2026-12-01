@@ -1173,7 +1173,7 @@ caring which. Seventeen sources are wired up:
 | **Numes** | `api.numes.ai/api/v1` | yours (`NUMES_API_KEY`) | hosted, Chat Completions — free-only model list |
 | **CrowLLM** | `crowllm.com/v1` | yours (`CROWNLLM_API_KEY`) | hosted, Chat Completions — `:free` models only |
 | **Kenari** | `kenari.id/v1` | yours (`KENARI_API_KEY`) | hosted, Chat Completions — `pricing.free` models only |
-| **TryFlama** | `ai.tryflama.com/v1` | yours (`TRYFLAMA_API_KEY`) | direct, Chat Completions — free ids only, tools-capable |
+| **TryFlama** | `ai.tryflama.com/v1` | yours (`TRYFLAMA_API_KEY`) | direct, Chat Completions — free or `Unlimited` ids only, tools-capable |
 
 Switch with `/zim-logfare`, `/zim-tokenjuice`, `/zim-iteracompute`,
 `/zim-infronai`, `/zim-nvidia`, `/zim-wandb`, `/zim-inferx`,
@@ -1327,7 +1327,7 @@ is needed to send. Free models are RPM-limited — `429 free_quota_rpm` means
 tiny free chat call. The key is stored in `~/.zimzilla/kenari/source` (mode
 600), never echoed.
 
-### TryFlama, free ids only
+### TryFlama, free and `Unlimited` ids only
 
 TryFlama is a non-profit gateway at `https://ai.tryflama.com/v1` in front of
 DeepSeek, Google, NVIDIA, Zhipu, Moonshot, Qwen, OpenAI and its own "Tryflama
@@ -1341,33 +1341,53 @@ itself — and only free ids are offered.
 /model                     # free, tools-capable models only
 ```
 
-Measured 2026-11-30: **87 catalogue entries, 15 free**, and free is spelled
-three ways — a `:free` suffix (`gemma-4-26b-a4b-it:free`), a `-free` suffix
-(`deepseek-v4.1-flash-free`), and the bare ids `free` and `free-ai`. A suffix
-test alone would miss the last two, so the id *and* the display name are
-checked; no paid entry carries "free" in its name, so the name test cannot
-promote one.
+Measured 2026-12-01: **54 chat-catalogue entries, 40 of them free, 26 of those
+tools-capable** — and free is spelled **four** ways. Two are in the id or the
+display name: a `:free` suffix (`nemotron-3.5-lightning:free`), a `-free` suffix,
+and the bare ids `free` / `free-ai` (name only). The other two are the
+provider's own words for it, in the **public price catalogue** at
+`GET /api/models` — the route the website renders:
 
-The catalogue is unusually rich — every entry publishes `context_length`,
-`max_output_tokens` and a `capabilities` object with `tools`, `vision` and
-`thinking` — so the window, the output ceiling and the tool flag are
-measurements here rather than the guesses the thinner gateways force. `/model`
-offers only free ids that can call a tool (11 of the 15), because a model that
-cannot call a tool cannot drive the agent loop; `/tryflama-models` shows the
-whole free set and marks the ones without tools.
+* the **`Unlimited` badge**, which the site puts on exactly two entries,
+  `deepseek-v4.1-flash-1017` and `deepseek-v4-pro`. They are also the only two
+  entries carrying a `credit` — a donated upstream key, which is why they answer
+  in ~1s while the rest of the free tier 429s;
+* a **published price of 0 in *and* 0 out**, in dollars per million tokens.
+  Both halves are required: free to read and charged to answer is still a bill.
 
-The catalogue is **key-gated** — `GET /v1/models` answers `401` without a
+That second catalogue is why this section exists in its current form. Until
+2026-12-01 the rule was the suffix and the name only — so the deepseek ids the
+site advertises as free carried no marker this harness recognised, and `/models`
+listed **no deepseek model at all** while the website showed one. The price map
+is fetched alongside the chat catalogue, expires after 15 minutes
+(`PRICE_TTL`), and its failure mode is deliberate: if `/api/models` is
+unreachable the free test falls back to the id and the name, so the list gets
+*narrower*, never wrong. Entries the site marks `disabled` or `unavailable` are
+dropped from the map rather than promoted.
+
+The chat catalogue is unusually rich itself — every entry publishes
+`context_length`, `max_output_tokens` and a `capabilities` object with `tools`,
+`vision` and `thinking` — so the window, the output ceiling and the tool flag
+are measurements here rather than the guesses the thinner gateways force.
+`/model` offers only free ids that can call a tool (26 of the 40), because a
+model that cannot call a tool cannot drive the agent loop; `/tryflama-models`
+shows the whole free set and marks the ones without tools.
+
+The chat catalogue is **key-gated** — `GET /v1/models` answers `401` without a
 credential — so `/tryflama-models` needs the key first, and `/tryflama-api-setup`
-proves it with one read-only GET that also returns the catalogue. The key is
-stored in `~/.zimzilla/tryflama/source` (mode 600), never echoed.
+proves it with one read-only GET that also returns the catalogue. The price
+route is public, so it needs no key. The key is stored in
+`~/.zimzilla/tryflama/source` (mode 600), never echoed.
 
-The free tier is **provider-paced, not per-key**: probing all 15 free ids on
-2026-11-30, four answered and the rest returned `429 provider_rate_limit`
-("TryFlama is currently applying a global rate limit to this provider") or
-`410 upstream_error`. That is the provider behind the model, not your key — the
-same id answers minutes later, so try another free model rather than replacing
-the credential. The default is `deepseek-v4.1-flash-free` (198k window, 65k
-output, vision, tools), which answered a real tool-using turn.
+The free tier is **provider-paced, not per-key**: probing the free ids on
+2026-12-01, the two `Unlimited` deepseek ids and a handful of others answered
+while most returned `429 concurrency_limit` or `429 provider_rate_limit`. That
+is the provider behind the model, not your key — the same id answers minutes
+later, so try another free model rather than replacing the credential. The
+default is `deepseek-v4.1-flash-1017` (1M window, 131k output, vision, thinking,
+tools), badged `Unlimited` and priced 0/0, which answered a real chat turn in
+1.1s. Its predecessor, `deepseek-v4.1-flash-free`, was delisted from the
+catalogue but still answers as an upstream alias.
 
 Tool calls round-trip on the **Chat Completions** surface and not on the
 Messages one: the same request answered `finish_reason: "tool_calls"` with a
@@ -2248,9 +2268,9 @@ startup and then ignored. Rename it to `allow.yaml` or `out-of-scope.yaml`.
 | `/zim-kenari` | switch upstream to Kenari — hosted, Chat Completions, **pricing.free models only** |
 | `/kenari-api-setup <key>` | store your Kenari API key (`KENARI_API_KEY`) |
 | `/kenari-models` | the live catalog — only `pricing.free` models |
-| `/zim-tryflama` | switch upstream to TryFlama — direct, Chat Completions, **free ids only** |
+| `/zim-tryflama` | switch upstream to TryFlama — direct, Chat Completions, **free or `Unlimited` ids only** |
 | `/tryflama-api-setup <key>` | store your TryFlama API key (`TRYFLAMA_API_KEY`) |
-| `/tryflama-models` | the live catalog — free ids, tools-capable first |
+| `/tryflama-models` | the live catalog — free and `Unlimited` ids, tools-capable first |
 | `/zim-aihubmix` | switch upstream to AIHubMix — hosted, free models, native Messages |
 | `/aihubmix-api-setup <key>` | store your AIHubMix API key |
 | `/aihubmix-models` | the live free catalog — what is free and usable |
@@ -3814,7 +3834,7 @@ python tests/test_respan.py        # /zim-respan — free-only catalogue, profil
 python tests/test_numes.py         # /zim-numes — free-only catalogue, profile, key-gated probe
 python tests/test_crownllm.py      # /zim-crownllm — :free-only catalogue, profile, paid ids excluded
 python tests/test_kenari.py        # /zim-kenari — pricing.free-only catalogue, profile, RPM errors
-python tests/test_tryflama.py      # /zim-tryflama — free-only catalogue, three free spellings, provider pacing
+python tests/test_tryflama.py      # /zim-tryflama — four free spellings, price map, provider pacing
 python tests/test_image_pane.py    # show_image — half-block renderer, pane controls, tool
 python tests/test_connect.py       # /connect — bridge generation, MCP handshake, Kdenlive render
 python tests/test_voice.py         # launch greeting, idle recap, redaction, wiring
