@@ -535,6 +535,26 @@ fi
 
 # --- done --------------------------------------------------------------------
 
+# Which route a launch will actually open on. Not necessarily Logfare: the
+# launcher ranks the sources that have a key (see LAUNCH_ORDER in
+# zimzilla/sources.py), so a machine with an NVIDIA or TryFlama key saved opens
+# there instead. Saying "Route: logfare" unconditionally was the same mistake as
+# the old default — it named a route the session might never use.
+_launch_route=""
+for _candidate in nvidia tryflama deepai kenari gemini wandb inferx inferbase \
+                  dashpacket crownllm numes respan unorouter unrestricted \
+                  aihubmix beatapi coarena moonmath openrouter tokenharbour \
+                  iteracompute infronai tokenjuice logfare; do
+  _cand_profile="$ZIMZILLA_HOME/$_candidate/source"
+  [[ -r "$_cand_profile" ]] || continue
+  if grep -qiE '^export ANTHROPIC_AUTH_TOKEN=.*(REPLACE_ME|your_key|changeme|example)' \
+       "$_cand_profile" 2>/dev/null; then
+    continue
+  fi
+  _launch_route="$_candidate"
+  break
+done
+
 printf '\n'
 bold "╭──────────────────────────────────────────────╮"
 bold "│  setup complete.                             │"
@@ -543,5 +563,11 @@ printf '\n'
 printf '    \033[36mzimzilla\033[0m                 # launch (direct, no proxy)\n'
 printf '    \033[36mzimzilla -C ~/proj\033[0m       # run against another directory\n'
 printf '    \033[36mzimzilla --mode zim\033[0m      # full auto, follows AGENTS.md\n\n'
-printf '  Route:  %s\n' "$DIRECT_BASE_URL"
-printf '  Key:    /logfare-api-setup <key>   (in the TUI)\n\n'
+if [[ -n "$_launch_route" ]]; then
+  printf '  Route:  %s (the best-ranked source with a key)\n' "$_launch_route"
+  printf '  Switch: /zim-source lists them all; /zim-<name> picks one\n\n'
+else
+  printf '  Route:  none set up yet — the harness opens on Logfare and says so\n'
+  printf '  Key:    /logfare-api-setup <key>   (in the TUI)\n'
+  printf '          or /zim-flex — free, no key, chat only\n\n'
+fi

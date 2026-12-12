@@ -640,10 +640,19 @@ def test_tui_surfaces() -> None:
     check("tui: a 401 hint names the NVIDIA command, not Token Juice",
           "/nvidia-api-setup" in app_src)
 
-    # NVIDIA is direct-only, so the launch-time restore loop — which applies
-    # hosted gateways — must not list it: the module has no ``apply_to``.
-    check("main: the restore loop is not used for it",
-          '("nvidia", nv_mod)' not in main_src)
+    # NVIDIA is direct-only, and it now has ``apply_to`` — the launch-time
+    # restore loop needs it, because the ranking can pick NVIDIA on a machine
+    # with several keys saved and no explicit choice. This assertion used to
+    # pin the opposite (that the loop must not list it, because the module had
+    # no ``apply_to``); the module grew one, so what is worth pinning now is
+    # that the loop *does* list it and that the function exists.
+    check("main: the restore loop lists it",
+          '("nvidia", nv_mod)' in main_src)
+    from zimzilla import nvidia as nvidia_mod
+    check("nvidia: the module exposes apply_to",
+          hasattr(nvidia_mod, "apply_to"))
+    check("nvidia: and applies_to_default_endpoint",
+          hasattr(nvidia_mod, "applies_to_default_endpoint"))
 
 
 def test_launcher_restores_the_route() -> None:

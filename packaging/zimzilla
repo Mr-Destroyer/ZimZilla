@@ -86,6 +86,40 @@ if [[ -r "$ZIMZILLA_HOME/current-source" ]]; then
   _current_source="$(tr -d '[:space:]' < "$ZIMZILLA_HOME/current-source" 2>/dev/null || true)"
 fi
 
+# No remembered selection: open on the best-ranked source that actually has a
+# key, rather than on Logfare unconditionally.
+#
+# Logfare's shipped profile is a *template* — its token is `lfu_REPLACE_ME` — so
+# a machine with an NVIDIA or TryFlama key saved still came up on a route with
+# no credential, and the first turn was refused while a working key sat on disk.
+# The ranking is the operator's own: the routes that need no signup and no card
+# first, Logfare last, because it is the fallback that always exists and should
+# never win over a key someone actually set.
+#
+# This is a *preference*, not a filter. A source not named here is still chosen
+# when it is the only one with a key, and an explicit current-source always
+# beats the whole list. The authority for the order is LAUNCH_ORDER in
+# zimzilla/sources.py; it is repeated here only because this script cannot
+# import Python, and the two are kept in step by tests/test_launch_source.py.
+if [[ -z "$_current_source" ]]; then
+  for _candidate in nvidia tryflama deepai kenari gemini wandb inferx inferbase \
+                    dashpacket crownllm numes respan unorouter unrestricted \
+                    aihubmix beatapi coarena moonmath openrouter tokenharbour \
+                    iteracompute infronai tokenjuice logfare; do
+    _cand_profile="$ZIMZILLA_HOME/$_candidate/source"
+    [[ -r "$_cand_profile" ]] || continue
+    # A profile is not a credential. Logfare's template carries a placeholder
+    # token, and treating that as a key is what made the old default look set
+    # up when it was not.
+    if grep -qiE '^export ANTHROPIC_AUTH_TOKEN=.*(REPLACE_ME|your_key|changeme|example)' \
+         "$_cand_profile" 2>/dev/null; then
+      continue
+    fi
+    _current_source="$_candidate"
+    break
+  done
+fi
+
 # A parked source is not a selection. Nothing is parked right now — the
 # authority for that is UNDER_CONSTRUCTION in zimzilla/sources.py, and any check
 # is repeated here only because this script reads current-source itself and
@@ -135,7 +169,8 @@ if [[ "$_skip_profile" != "1" ]]; then
   # dies fail-closed — "profile not found" — for a gateway that needs no profile
   # at all. That is a session that cannot start, for a reason that is not true.
   case "$_current_source" in
-    tokenharbour|openrouter|moonmath|coarena)
+    tokenharbour|openrouter|moonmath|coarena|unorouter|unrestricted|respan|\
+numes|crownllm|kenari|aihubmix|beatapi|tryflama|dashpacket|gemini|deepai|wandb)
       if [[ -r "$ZIMZILLA_HOME/$_current_source/source" ]]; then
         LITELLM_ENV_FILE="${_env_override:-$ZIMZILLA_HOME/$_current_source/source}"
       fi

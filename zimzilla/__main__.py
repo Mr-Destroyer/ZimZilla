@@ -20,7 +20,9 @@ from . import sources as sources_mod
 from . import session as session_mod
 from . import tokenharbour as th_mod
 from . import crownllm as cl_mod
+from . import deepcode as deepai_mod
 from . import kenari as kn_mod
+from . import nvidia as nv_mod
 from . import tryflama as tf_mod
 from . import dashpacket as dp_mod
 from . import numes as nm_mod
@@ -319,7 +321,16 @@ def main(argv: list[str] | None = None) -> int:
     # while the environment still holds whatever the launching shell exported —
     # and skipping the re-apply there meant a key changed in-app worked once and
     # then silently reverted on the next launch.
-    _remembered = sources_mod.current_key()
+    #
+    # `launch_source` decides *which* one, and it is not simply the remembered
+    # selection: a machine with several keys saved and no explicit choice used
+    # to open on Logfare regardless, whose shipped profile is a template — so
+    # the first turn was refused on a route with no credential while a working
+    # key sat on disk. The ranking is in sources.LAUNCH_ORDER; a remembered
+    # selection that still has a credential always wins over it, and `None`
+    # means nothing is set up, so the route is left exactly as the launcher
+    # left it.
+    _launch = sources_mod.launch_source()
     for _key, _mod in (("tokenharbour", th_mod), ("openrouter", or_mod),
                        ("unorouter", uno_mod), ("unrestricted", unr_mod),
                        ("respan", rp_mod), ("numes", nm_mod),
@@ -328,8 +339,10 @@ def main(argv: list[str] | None = None) -> int:
                        ("dashpacket", dp_mod),
                        ("antseed", as_mod),
                        ("aihubmix", ah_mod), ("beatapi", bp_mod),
-                       ("moonmath", mm_mod), ("coarena", co_mod)):
-        if _remembered != _key:
+                       ("moonmath", mm_mod), ("coarena", co_mod),
+                       ("nvidia", nv_mod), ("deepai", deepai_mod),
+                       ("logfare", lf_mod)):
+        if _launch != _key:
             continue
         if (_mod.applies_to_default_endpoint(cfg.base_url)
                 or _mod.active_endpoint(cfg.base_url)

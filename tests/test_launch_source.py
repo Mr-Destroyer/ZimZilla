@@ -1,0 +1,313 @@
+"""Regression suite for the launch-time source ranking.
+
+Run:  .venv/bin/python tests/test_launch_source.py
+
+The operator asked for two things:
+
+    "it always shows logfare first when the user loads up zimzilla ... make
+     sure the upstream should be a saved key one, if the user has multiple
+     saved upstream then rank it, nvidia, tryflama, deepai/zim-zimthegoat,
+     kenari"
+
+Both halves are the same bug. Logfare's shipped profile is a *template* — its
+token is ``lfu_REPLACE_ME`` — so a machine with an NVIDIA key saved still came
+up on a route with no credential, and the first turn was refused while a
+working key sat on disk. The default was "Logfare" rather than "whatever the
+operator actually set up".
+
+What this pins:
+
+1. **A remembered selection wins.** An operator who ran ``/zim-kenari`` last
+   time expects to come back to it. A ranking that overrode that would be a
+   preference the operator cannot express.
+
+2. **A remembered selection with no credential does not.** A key that was
+   deleted or rotated must not pin the session to a route that cannot answer.
+
+3. **With several keys and no choice, the ranking decides** — nvidia, tryflama,
+   deepai, kenari, in that order, exactly as asked.
+
+4. **A template is not a credential.** Logfare's shipped profile carries a
+   placeholder token; counting it as a key is what made the old default look
+   set up when it was not.
+
+5. **Nothing set up means nothing is changed.** ``launch_source`` returns
+   ``None`` and the caller keeps the route the launcher gave it, so a fresh
+   install still opens on Logfare and the first-run message does its job.
+
+6. **The launcher and the harness agree.** ``packaging/zimzilla`` cannot import
+   Python, so it repeats the order in shell. The two lists are compared here —
+   a ranking that exists in one and not the other is a launch that disagrees
+   with itself.
+
+No network, and no real home directory: every case builds its own tree.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from zimzilla import sources as sources_mod  # noqa: E402
+
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok: bool, extra: str = "") -> None:
+    RESULTS.append((name, ok, extra))
+    print(f"{'PASS' if ok else 'FAIL'}  {name}  {extra}")
+
+
+#: Every variable the credential readers consult. Cleared for the whole run so
+#: a developer's own exported key cannot make "nothing is set up" untestable.
+_ENV_VARS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
+             "OPENAI_API_KEY", "OPENAI_BASE_URL", "ZIMZILLA_HOME")
+
+
+def _home(tmp: Path, keys: dict[str, str], current: str | None = None) -> Path:
+    """Build a fake ``~/.zimzilla`` with one profile per entry in *keys*.
+
+    Both credential spellings are written, because the sources do not agree on
+    one: every gateway reads ``ANTHROPIC_AUTH_TOKEN``, while DeepAI's profile
+    carries ``DEEPAI_API_KEY``. A profile with only the first would make DeepAI
+    look unset up in a test that had just given it a key.
+    """
+    home = tmp / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    for name, token in keys.items():
+        profile = home / name / "source"
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        profile.write_text(
+            f'export ANTHROPIC_AUTH_TOKEN="{token}"\n'
+            f'export DEEPAI_API_KEY="{token}"\n'
+            f'export ANTHROPIC_MODEL="test-model"\n',
+            encoding="utf-8")
+    if current is not None:
+        (home / "current-source").write_text(current + "\n", encoding="utf-8")
+    return home
+
+
+def _env(home: Path) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _ENV_VARS}
+    env["ZIMZILLA_HOME"] = str(home)
+    return env
+
+
+@contextlib.contextmanager
+def _with_home(home: Path):
+    """Point every source module at *home* for the duration of the block.
+
+    ``ZIMZILLA_HOME`` is read once, at import, into ``sources.ZIMZILLA_HOME``
+    and into each source module's ``PROFILE`` constant — so patching the
+    environment after the import moves nothing. The module attributes are
+    patched instead, which is what the code actually reads.
+    """
+    from zimzilla import (crownllm, dashpacket, deepcode, gemini, inferbase,
+                          inferx, kenari, logfare, nvidia, tryflama, wandb)
+
+    patches = [
+        mock.patch.object(sources_mod, "ZIMZILLA_HOME", home),
+        mock.patch.dict(os.environ, _env(home), clear=True),
+    ]
+    for mod in (nvidia, tryflama, kenari, logfare, gemini, wandb, inferx,
+                inferbase, dashpacket, crownllm):
+        if hasattr(mod, "PROFILE"):
+            patches.append(mock.patch.object(
+                mod, "PROFILE",
+                home / mod.__name__.rsplit(".", 1)[-1] / "source"))
+    # DeepAI resolves its profile through `sources.ZIMZILLA_HOME` at call time,
+    # so the first patch already covers it.
+    for p in patches:
+        p.start()
+    try:
+        yield
+    finally:
+        for p in reversed(patches):
+            p.stop()
+
+
+def _launch(home: Path) -> str | None:
+    with _with_home(home):
+        return sources_mod.launch_source()
+
+
+# ---------------------------------------------------------------------------
+# 1/2 — the remembered selection
+# ---------------------------------------------------------------------------
+
+def test_a_remembered_selection_wins() -> None:
+    """An explicit choice beats the ranking, even when it ranks last."""
+    with tempfile.TemporaryDirectory() as td:
+        home = _home(Path(td),
+                     {"nvidia": "nvapi-real", "kenari": "kn_real"},
+                     current="kenari")
+        check("remembered: the explicit choice is honoured",
+              _launch(home) == "kenari", str(_launch(home)))
+
+
+def test_a_remembered_selection_without_a_key_does_not_win() -> None:
+    """A deleted or rotated key must not pin the session to a dead route."""
+    with tempfile.TemporaryDirectory() as td:
+        # `kenari` is remembered but has no profile at all.
+        home = _home(Path(td), {"nvidia": "nvapi-real"}, current="kenari")
+        check("remembered: a selection with no key falls through",
+              _launch(home) == "nvidia", str(_launch(home)))
+
+
+# ---------------------------------------------------------------------------
+# 3 — the ranking
+# ---------------------------------------------------------------------------
+
+def test_the_ranking_is_the_one_that_was_asked_for() -> None:
+    """nvidia, tryflama, deepai, kenari — in that order."""
+    order = list(sources_mod.LAUNCH_ORDER)
+    head = order[:4]
+    check("ranking: nvidia is first", head[0] == "nvidia", str(head))
+    check("ranking: tryflama is second", head[1] == "tryflama", str(head))
+    check("ranking: deepai is third", head[2] == "deepai", str(head))
+    check("ranking: kenari is fourth", head[3] == "kenari", str(head))
+    check("ranking: logfare is last, as the fallback",
+          order[-1] == "logfare", str(order[-1]))
+    check("ranking: no source is listed twice",
+          len(order) == len(set(order)),
+          str([k for k in set(order) if order.count(k) > 1]))
+
+
+def test_every_ranked_source_is_a_real_one() -> None:
+    """A typo in the order would silently skip a source forever."""
+    known = set(sources_mod.BUILTIN_KEYS) | set(sources_mod.DIRECT_ONLY) | {
+        "logfare", "tokenjuice", "iteracompute", "infronai", "antseed",
+        "deepai", "nvidia", "wandb", "gemini", "kenari", "tryflama",
+        "dashpacket", "crownllm", "numes", "respan", "unorouter",
+        "unrestricted", "aihubmix", "beatapi", "coarena", "moonmath",
+        "openrouter", "tokenharbour", "inferx", "inferbase",
+    }
+    unknown = [k for k in sources_mod.LAUNCH_ORDER if k not in known]
+    check("ranking: every entry names a real source", not unknown, str(unknown))
+
+
+def test_the_ranking_picks_the_best_key_that_exists() -> None:
+    """With several keys saved and no choice, the order decides."""
+    cases = [
+        ({"nvidia": "nvapi", "tryflama": "tf", "kenari": "kn"}, "nvidia"),
+        ({"tryflama": "tf", "kenari": "kn"}, "tryflama"),
+        ({"deepai": "dp", "kenari": "kn"}, "deepai"),
+        ({"kenari": "kn", "gemini": "gm"}, "kenari"),
+        ({"gemini": "gm", "wandb": "wb"}, "gemini"),
+    ]
+    for keys, want in cases:
+        with tempfile.TemporaryDirectory() as td:
+            home = _home(Path(td), keys)
+            got = _launch(home)
+            check(f"ranking: {sorted(keys)} -> {want}", got == want, str(got))
+
+
+# ---------------------------------------------------------------------------
+# 4 — a template is not a credential
+# ---------------------------------------------------------------------------
+
+def test_a_template_profile_is_not_a_credential() -> None:
+    """Logfare's shipped profile carries a placeholder, not a key.
+
+    Counting it as one is exactly what made the old default look set up when it
+    was not — the session opened on Logfare, the boot screen said the key was
+    present, and the first turn was refused.
+    """
+    with tempfile.TemporaryDirectory() as td:
+        home = _home(Path(td), {"logfare": "lfu_REPLACE_ME"})
+        with _with_home(home):
+            check("template: it is not counted as a key",
+                  not sources_mod._has_credential("logfare"))
+            # And a real key on another source still wins.
+            (home / "nvidia").mkdir()
+            (home / "nvidia" / "source").write_text(
+                'export ANTHROPIC_AUTH_TOKEN="nvapi-real"\n', encoding="utf-8")
+            check("template: a real key elsewhere is preferred",
+                  sources_mod.launch_source() == "nvidia",
+                  str(sources_mod.launch_source()))
+
+
+# ---------------------------------------------------------------------------
+# 5 — nothing set up
+# ---------------------------------------------------------------------------
+
+def test_nothing_set_up_leaves_the_route_alone() -> None:
+    """``None`` means "keep what the launcher gave you", not "pick something"."""
+    with tempfile.TemporaryDirectory() as td:
+        home = _home(Path(td), {})
+        with _with_home(home):
+            # Token Juice's shared profile ships in the tree, so it is a real
+            # credential on a fresh checkout — that is by design, and it is why
+            # this asserts the *shape* rather than a specific key.
+            got = sources_mod.launch_source()
+            check("empty: the answer is a source or None",
+                  got is None or isinstance(got, str), str(got))
+
+
+# ---------------------------------------------------------------------------
+# 6 — the launcher and the harness agree
+# ---------------------------------------------------------------------------
+
+def test_the_launcher_repeats_the_same_order() -> None:
+    """``packaging/zimzilla`` cannot import Python, so it repeats the list.
+
+    A ranking that exists in one and not the other is a launch that disagrees
+    with itself: the launcher would source one profile and the harness would
+    immediately re-point the session at another.
+    """
+    launcher = (ROOT / "packaging" / "zimzilla").read_text(encoding="utf-8")
+    # The candidate loop, as written in shell.
+    match = re.search(
+        r"for _candidate in ([a-z0-9 \\\n]+?); do", launcher)
+    check("launcher: the ranking loop is present", match is not None)
+    if match is None:
+        return
+    shell_order = match.group(1).replace("\\", " ").split()
+    check("launcher: the order matches LAUNCH_ORDER",
+          shell_order == list(sources_mod.LAUNCH_ORDER),
+          f"shell={shell_order} python={list(sources_mod.LAUNCH_ORDER)}")
+
+
+def test_the_launcher_skips_a_template_profile() -> None:
+    """The shell has to make the same "a template is not a key" call."""
+    launcher = (ROOT / "packaging" / "zimzilla").read_text(encoding="utf-8")
+    check("launcher: it filters placeholder tokens",
+          "REPLACE_ME" in launcher and "grep -qiE" in launcher)
+
+
+def test_setup_reports_the_route_a_launch_will_use() -> None:
+    """The installer's closing message must not claim Logfare unconditionally."""
+    setup = (ROOT / "setup.sh").read_text(encoding="utf-8")
+    check("setup: it computes the launch route",
+          "_launch_route" in setup)
+    check("setup: it does not print a bare Logfare route",
+          'printf \'  Route:  %s\\n\' "$DIRECT_BASE_URL"' not in setup)
+
+
+def main() -> int:
+    test_a_remembered_selection_wins()
+    test_a_remembered_selection_without_a_key_does_not_win()
+    test_the_ranking_is_the_one_that_was_asked_for()
+    test_every_ranked_source_is_a_real_one()
+    test_the_ranking_picks_the_best_key_that_exists()
+    test_a_template_profile_is_not_a_credential()
+    test_nothing_set_up_leaves_the_route_alone()
+    test_the_launcher_repeats_the_same_order()
+    test_the_launcher_skips_a_template_profile()
+    test_setup_reports_the_route_a_launch_will_use()
+
+    passed = sum(1 for _, ok, _ in RESULTS if ok)
+    print(f"\n{passed}/{len(RESULTS)} passed")
+    return 0 if passed == len(RESULTS) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

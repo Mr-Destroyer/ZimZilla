@@ -1762,6 +1762,108 @@ def setup_command(key: str | None) -> str:
     return f"/{key}-api-setup <key>"
 
 
+#: The order a launch prefers when the operator has more than one key saved.
+#:
+#: The default route used to be Logfare unconditionally, which is wrong for
+#: anyone who has set up a key of their own: Logfare's shipped profile is a
+#: *template*, so a machine with an NVIDIA key still opened on a route with no
+#: credential and refused the first turn. The order below is the operator's own
+#: ranking — the routes that need no signup and no card first, then the ones
+#: that do.
+#:
+#: It is a preference, not a filter: a source not named here is still chosen
+#: when it is the only one with a key, and an explicit ``current-source``
+#: always beats the whole list. Logfare is last on purpose — it is the fallback
+#: that always exists, so it should never win over a key the operator actually
+#: set.
+LAUNCH_ORDER: tuple[str, ...] = (
+    "nvidia",
+    "tryflama",
+    "deepai",
+    "kenari",
+    "gemini",
+    "wandb",
+    "inferx",
+    "inferbase",
+    "dashpacket",
+    "crownllm",
+    "numes",
+    "respan",
+    "unorouter",
+    "unrestricted",
+    "aihubmix",
+    "beatapi",
+    "coarena",
+    "moonmath",
+    "openrouter",
+    "tokenharbour",
+    "iteracompute",
+    "infronai",
+    "tokenjuice",
+    "logfare",
+)
+
+
+def launch_source() -> str | None:
+    """The source a launch should open on, or ``None`` to leave the route alone.
+
+    Three answers, in order:
+
+    1. **The remembered selection**, when it still has a credential. An
+       operator who ran ``/zim-nvidia`` last time expects to come back to it,
+       and a ranking that overrode that would be a preference the operator
+       cannot express.
+    2. **The best-ranked source with a key**, from :data:`LAUNCH_ORDER`. This is
+       the case the ranking exists for: several keys saved, no explicit choice.
+    3. **``None``** — nothing is set up, so the caller keeps whatever route it
+       already has. That is what leaves a fresh install on Logfare's template
+       and lets the first-run message do its job, rather than silently moving
+       the session somewhere the operator did not ask for.
+
+    A remembered selection with *no* credential falls through to step 2 rather
+    than being honoured: a key that was deleted or rotated should not pin the
+    session to a route that cannot answer.
+    """
+    remembered = current_key()
+    if remembered and _has_credential(remembered):
+        return remembered
+    for key in LAUNCH_ORDER:
+        if key == remembered:
+            continue
+        if _has_credential(key):
+            return key
+    return None
+
+
+def _has_credential(key: str) -> bool:
+    """Whether *key* has a credential in force, without naming an endpoint.
+
+    ``credential_state`` answers the same question for a *base_url*; this is
+    the same test for a source that is not the current one, which is what a
+    ranking has to ask about every candidate.
+    """
+    if key in NO_KEY_SOURCES:
+        return True
+    if key == "tokenjuice":
+        try:
+            return bool(tokenjuice_status().origin)
+        except Exception:  # noqa: BLE001 - a broken profile is "no credential"
+            return False
+    mod = _credential_module(key)
+    if mod is not None:
+        try:
+            return bool(mod.has_key())
+        except Exception:  # noqa: BLE001 - a broken profile is "no credential"
+            return False
+    src = discover().get(key)
+    if src is None:
+        return False
+    try:
+        return bool(src.profile.is_file())
+    except OSError:
+        return False
+
+
 def credential_state(base_url: str) -> tuple[str | None, bool]:
     """``(source key, whether a credential is in force)`` for *base_url*.
 

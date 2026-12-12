@@ -376,6 +376,40 @@ def has_key() -> bool:
     return load_credentials() is not None
 
 
+def apply_to(cfg) -> tuple[str, str] | None:
+    """Point *cfg* at Logfare's direct route. Returns ``(origin, model)``.
+
+    Shared by ``/zim-logfare`` and the launch-time restore, the same shape every
+    other source module exposes. ``api_key`` is cleared so a stale key from
+    another provider cannot take precedence over the Logfare token.
+    """
+    creds = load_credentials()
+    if creds is None:
+        return None
+    token, model, origin = creds
+    cfg.base_url = DIRECT_BASE_URL
+    cfg.auth_token = token
+    cfg.api_key = ""
+    if model:
+        cfg.model = model
+    return origin, model
+
+
+def applies_to_default_endpoint(base_url: str | None) -> bool:
+    """Whether a remembered Logfare selection may take over *base_url*.
+
+    True for an empty endpoint and for one of this harness's own local proxies
+    — the same rule every other direct source uses, so a deliberate
+    ``--base-url`` is never hijacked by a stale selection file.
+    """
+    url = (base_url or "").strip()
+    if is_logfare(url):
+        return False
+    if not url:
+        return True
+    return "localhost" in url or "127.0.0.1" in url
+
+
 def looks_like_key(value: str) -> bool:
     """A bare token, not a pasted shell line or a fragment of one."""
     value = (value or "").strip()

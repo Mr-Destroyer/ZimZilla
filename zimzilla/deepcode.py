@@ -338,6 +338,40 @@ def has_key() -> bool:
     return load_credentials() is not None
 
 
+def apply_to(cfg) -> tuple[str, str] | None:
+    """Point *cfg* at DeepAI Code. Returns ``(origin, model)`` or ``None``.
+
+    Shared by ``/zim-zimthegoat`` and the launch-time restore, the same shape
+    every other source module exposes. ``api_key`` is cleared so a stale key
+    from another provider cannot take precedence over the DeepAI one.
+    """
+    creds = load_credentials()
+    if creds is None:
+        return None
+    token, model, origin = creds
+    cfg.base_url = API_BASE_URL
+    cfg.auth_token = token
+    cfg.api_key = ""
+    if model:
+        cfg.model = model
+    return origin, model
+
+
+def applies_to_default_endpoint(base_url: str | None) -> bool:
+    """Whether a remembered DeepAI selection may take over *base_url*.
+
+    True for an empty endpoint and for one of this harness's own local proxies
+    — the same rule every other direct source uses, so a deliberate
+    ``--base-url`` is never hijacked by a stale selection file.
+    """
+    url = (base_url or "").strip()
+    if is_deepai(url):
+        return False
+    if not url:
+        return True
+    return "localhost" in url or "127.0.0.1" in url
+
+
 def save_key(api_key: str, model: str = "") -> Path:
     """Write the DeepAI api_key to ZimZilla's own deepai profile, mode 600."""
     from . import sources as sources_mod
