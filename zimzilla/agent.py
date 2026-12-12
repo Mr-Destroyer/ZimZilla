@@ -1306,10 +1306,79 @@ class Agent:
         return text
 
     # ---- main loop --------------------------------------------------------
+    def missing_credential(self) -> str:
+        """The first-run message when this route has no credential, else ``""``.
+
+        A turn with nothing to authenticate with used to reach the SDK, which
+        raised ``AuthenticationError`` and was reported as "authentication
+        failed — check ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY". That sentence
+        is true and useless: the operator has not exported anything, they have
+        just installed the harness, and the command that fixes it is one they
+        have never heard of. Worse, it reads as a *rejected* key rather than an
+        absent one, which sends them to re-check a key that does not exist.
+
+        So the check happens before the request is spent, and the answer names
+        the command. ``sources.credential_state`` is what makes it honest: a key
+        stored by ``/logfare-api-setup`` lives in a profile the launcher
+        sources, so ``cfg.api_key_present`` — which reads the environment — is
+        False for a route that is perfectly set up. Asking the source's own
+        module is the only answer that is true in both cases.
+
+        Returns ``""`` when there is nothing to complain about, including for an
+        endpoint that is not a known source: a custom ``--base-url`` may need no
+        credential, and refusing to send on that guess would break a working
+        setup. The upstream's own 401 is the authority there.
+        """
+        from . import sources as sources_mod
+
+        try:
+            key, present = sources_mod.credential_state(self.cfg.base_url)
+        except Exception:  # noqa: BLE001 - a hint must never block a turn
+            return ""
+        if present:
+            return ""
+        setup = sources_mod.setup_command(key)
+        if not setup:
+            # A known source with no setup command and no credential is a
+            # contradiction the modules should not produce; say nothing rather
+            # than invent a command that does not exist.
+            return ""
+        label = key or "this route"
+        src = sources_mod.discover().get(key) if key else None
+        if src is not None:
+            label = src.label
+        lines = [
+            f"no credential for {label} — the first turn needs one.",
+            "",
+            f"  set it     {setup}",
+        ]
+        if key == "logfare":
+            lines.append("  get a key  https://logfare.ai  (they start with lfu_)")
+        # The two routes that answer with no credential at all. Naming them is
+        # the difference between "go and sign up somewhere" and "you can talk
+        # to a model in ten seconds", which is the whole point of a first run.
+        lines += [
+            "",
+            "  or use a route that needs no key:",
+            "    /zim-flex        free playground, chat only, no signup",
+            "    /zim-tokenjuice  shared key, works right now",
+        ]
+        return "\n".join(lines)
+
     async def run_turn(
         self, user_text: str, deliverable: "Deliverable | None" = None,
         image_paths: list[str] | None = None,
     ) -> AsyncIterator[dict]:
+        # Before the turn is counted or the request is built: a turn with no
+        # credential cannot do anything but fail, and failing it here is what
+        # turns an SDK traceback into the command that fixes it. The user
+        # message is not appended either, so the history keeps its alternation
+        # and the prompt is not lost — the operator retries it after setting a
+        # key.
+        missing = self.missing_credential()
+        if missing:
+            yield {"type": "error", "message": missing, "setup": True}
+            return
         self.turn_count += 1
         turn_in = 0
         turn_out = 0
@@ -2212,6 +2281,24 @@ class Agent:
                     "Token Juice rejected the key (401). The shared key may have "
                     "been rotated, or the profile still holds a placeholder — "
                     "replace it with `/zim-tokenjuice <tj_ key>`."
+                )
+            # Name the command for the route that actually refused. The generic
+            # sentence below is true and useless: it names two environment
+            # variables, and an operator who has just installed the harness has
+            # exported neither — the key they need is stored by a slash command
+            # they have never heard of. `setup_command` is the same table the
+            # first-run message and the boot screen read, so the three cannot
+            # disagree about what fixes a missing key.
+            try:
+                from . import sources as sources_mod
+                key = sources_mod.active_key(base_url) if base_url else None
+                setup = sources_mod.setup_command(key)
+            except Exception:  # noqa: BLE001 - a hint must not mask the error
+                setup = ""
+            if setup:
+                return (
+                    f"authentication failed (401) — the key for this route was "
+                    f"rejected or is not set. Replace it with {setup}."
                 )
             return ("authentication failed — check ANTHROPIC_AUTH_TOKEN / "
                     "ANTHROPIC_API_KEY (or OPENAI_API_KEY).")

@@ -1509,8 +1509,25 @@ class ZimZillaApp(App):
 
     def _boot_checks(self) -> list[tuple[str, str, bool]]:
         cfg = self.cfg
+        # The credential question is asked of the *source*, not the environment.
+        # `cfg.api_key_present` reads ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY,
+        # which is empty for a session started without the launcher even when
+        # `/logfare-api-setup` has stored a key — so the boot screen used to
+        # report MISSING for a route that was perfectly set up, and "present"
+        # for a route whose key the upstream would reject. `credential_state`
+        # asks the module that owns the credential, which is the only answer
+        # that is true in both cases.
+        key, has_credential = sources_mod.credential_state(cfg.base_url)
+        if has_credential:
+            key_line = "present"
+        else:
+            setup = sources_mod.setup_command(key)
+            # The command, not just the word MISSING: the boot screen is the
+            # first thing a new operator reads, and it is the one place a
+            # "what do I type" answer costs nothing to give.
+            key_line = f"MISSING — {setup}" if setup else "MISSING"
         checks: list[tuple[str, str, bool]] = [
-            ("API KEY", "present" if cfg.api_key_present else "MISSING", cfg.api_key_present),
+            ("API KEY", key_line, has_credential),
             ("ENDPOINT", cfg.redacted_endpoint(), True),
             ("MODEL", cfg.display_model, True),
             ("CWD", str(cfg.workdir), True),
@@ -1573,6 +1590,14 @@ class ZimZillaApp(App):
         # "your session continues there" true rather than a claim the operator
         # has to take on faith.
         self._replay_transcript()
+        # A route with no credential is said out loud here, before the operator
+        # types anything. The boot screen already flags it, but that scrolls
+        # away the moment the first prompt is typed — and the first prompt is
+        # exactly the thing that cannot work. Saying it once, with the command,
+        # is what turns "it just errors" into "I have one thing to do".
+        missing = self.agent.missing_credential()
+        if missing:
+            self.query_one(ChatPane).write_block(R.setup_block(missing, self.palette))
         # The split is a deliberate weakening on upgrade, so it is said out
         # loud in the transcript too — not just the boot checks, which scroll
         # away the moment the first prompt is typed.
@@ -2352,7 +2377,15 @@ class ZimZillaApp(App):
         elif etype == "error":
             self._flush_stream(chat, p)
             chat.card_finish()
-            chat.write_block(R.error_block(ev["message"], p))
+            # A missing credential is not a failure of the turn — it is a setup
+            # step, and it is the first thing a new operator meets. It gets its
+            # own panel so the commands in it read as commands rather than as
+            # part of a red complaint. `setup` is set by the agent's preflight;
+            # every other error keeps the error block it always had.
+            if ev.get("setup"):
+                chat.write_block(R.setup_block(ev["message"], p))
+            else:
+                chat.write_block(R.error_block(ev["message"], p))
             self._voice_error = str(ev.get("message") or "")
 
         elif etype == "continuing":

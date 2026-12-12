@@ -1729,31 +1729,133 @@ def switchable(exclude: str | None = None) -> list[str]:
     return out
 
 
-def _gateway_module(key: str):
-    """The module that owns a hosted gateway's credential, or ``None``.
+#: The command that stores a key for each source, where it is not simply
+#: ``/<key>-api-setup``. Two spellings differ from the pattern and one source
+#: has no key at all, so the map is explicit rather than derived: a wrong
+#: command in a first-run message sends the operator to a command that does not
+#: exist, which is worse than saying nothing.
+SETUP_COMMANDS: dict[str, str] = {
+    "crownllm": "/crownllm-api-key <key>",
+    "deepai": "/deepai-api-setup <key>",
+    "flex": "",          # no credential exists — see NO_KEY_SOURCES
+    "antseed": "",       # a local buyer, no credential either
+}
+
+#: Sources that answer with no credential at all. A first-run message must not
+#: tell the operator to set a key for one of these: there is no key to set, and
+#: the route already works.
+NO_KEY_SOURCES: frozenset[str] = frozenset({"flex", "antseed"})
+
+
+def setup_command(key: str | None) -> str:
+    """The command that stores a key for *key*, or ``""`` when none exists.
+
+    ``""`` is the honest answer for a route that authenticates nothing (Flex,
+    AntSeed) and for an endpoint that is not a known source at all — a custom
+    ``--base-url`` has no setup command here, and inventing one would send the
+    operator to a command that does not exist.
+    """
+    if not key or key in NO_KEY_SOURCES:
+        return ""
+    if key in SETUP_COMMANDS:
+        return SETUP_COMMANDS[key]
+    return f"/{key}-api-setup <key>"
+
+
+def credential_state(base_url: str) -> tuple[str | None, bool]:
+    """``(source key, whether a credential is in force)`` for *base_url*.
+
+    The question a first turn asks before it spends a request: is there
+    anything to authenticate with? ``cfg.api_key_present`` answers it for the
+    *environment*, which is not the same thing — a key stored by
+    ``/logfare-api-setup`` lives in a profile the launcher sources, so a session
+    started without the launcher has none in the environment while the route is
+    perfectly set up. Asking the source's own module is what makes the answer
+    true in both cases.
+
+    An endpoint that is not a known source is reported as ``(None, True)``: a
+    custom ``--base-url`` may well need no credential, and refusing to send the
+    first turn on a guess would break a working setup. The upstream's own 401 is
+    the authority there, and it is reported as it always was.
+    """
+    key = active_key(base_url)
+    if key is None:
+        return None, True
+    if key in NO_KEY_SOURCES:
+        return key, True
+    if key == "tokenjuice":
+        # Its own reader, because the shared key in the tree is a real
+        # credential and `has_key` is not the call this module exposes.
+        try:
+            return key, bool(tokenjuice_status().origin)
+        except Exception:  # noqa: BLE001 - a broken profile is "no credential"
+            return key, False
+    mod = _credential_module(key)
+    if mod is None:
+        # A local proxy with no gateway module: the profile is the credential,
+        # and `discover()` is what knows whether it is there.
+        src = discover().get(key)
+        if src is None:
+            return key, False
+        try:
+            return key, bool(src.profile.is_file())
+        except OSError:
+            return key, False
+    try:
+        return key, bool(mod.has_key())
+    except Exception:  # noqa: BLE001 - a broken profile is "no credential"
+        return key, False
+
+
+def _credential_module(key: str):
+    """The module that owns *key*'s credential, or ``None``.
+
+    Wider than :func:`_gateway_module`, which is about the hosted gateways
+    ``switchable`` offers: this one also covers the direct routes whose profile
+    ships as a template (Logfare) or is the operator's own (NVIDIA, DeepAI), so
+    a first-run check can ask every source the same question.
 
     Imported locally for the same reason ``active_key`` does it: these modules
     are imported by ``sources``' callers, and a module-level import would make
     them import each other.
     """
+    from . import deepcode as deepai_mod
+    from . import infronai as inf_mod
+    from . import iteracompute as ic_mod
+    from . import logfare as lf_mod
+    from . import nvidia as nv_mod
+    return {
+        "logfare": lf_mod, "nvidia": nv_mod, "deepai": deepai_mod,
+        "iteracompute": ic_mod, "infronai": inf_mod,
+        **_gateway_module_map(),
+    }.get(key)
+
+
+def _gateway_module_map() -> dict:
+    """``_gateway_module``'s table, without the lookup.
+
+    Split out so :func:`_credential_module` can extend it rather than repeat
+    it — the two lists had to agree about which module owns which key, and a
+    second copy is how they stop agreeing.
+    """
     from . import aihubmix as ah_mod
     from . import beatapi as bp_mod
     from . import coarena as co_mod
+    from . import crownllm as cl_mod
+    from . import dashpacket as dp_mod
     from . import flex as flex_mod
     from . import gemini as gm_mod
     from . import inferbase as ib_mod
     from . import inferx as ix_mod
+    from . import kenari as kn_mod
     from . import moonmath as mm_mod
+    from . import numes as nm_mod
     from . import openrouter as or_mod
+    from . import respan as rp_mod
     from . import tokenharbour as th_mod
+    from . import tryflama as tf_mod
     from . import unorouter as uno_mod
     from . import unrestricted as unr_mod
-    from . import respan as rp_mod
-    from . import numes as nm_mod
-    from . import crownllm as cl_mod
-    from . import kenari as kn_mod
-    from . import tryflama as tf_mod
-    from . import dashpacket as dp_mod
     from . import wandb as wb_mod
     return {
         "openrouter": or_mod, "unorouter": uno_mod, "aihubmix": ah_mod,
@@ -1763,7 +1865,17 @@ def _gateway_module(key: str):
         "flex": flex_mod, "gemini": gm_mod, "unrestricted": unr_mod,
         "respan": rp_mod, "numes": nm_mod, "crownllm": cl_mod,
         "kenari": kn_mod, "tryflama": tf_mod, "dashpacket": dp_mod,
-    }.get(key)
+    }
+
+
+def _gateway_module(key: str):
+    """The module that owns a hosted gateway's credential, or ``None``.
+
+    A lookup into :func:`_gateway_module_map` rather than a second copy of the
+    table: the two had to agree about which module owns which key, and a copy
+    is how they stop agreeing.
+    """
+    return _gateway_module_map().get(key)
 
 
 def display_model(base_url: str, model: str) -> str:

@@ -406,6 +406,34 @@ def error_block(message: str, palette: Palette) -> Panel:
     return Panel(t, title=title, title_align="left", border_style=palette.red, padding=(0, 1))
 
 
+def setup_block(message: str, palette: Palette) -> Panel:
+    """A first-run "you need a credential" panel.
+
+    Not an error block, because nothing is broken: the harness is working and
+    the operator has one command to type. Rendering it in red with the whole
+    body in one style made the commands — the only actionable part — read as
+    part of the complaint. Here the prose is amber, a line that starts with a
+    slash command is accent-coloured and bold, and the indentation the message
+    already carries is kept so the two routes sit under their heading.
+    """
+    t = Text()
+    for i, line in enumerate(message.splitlines()):
+        if i:
+            t.append("\n")
+        stripped = line.strip()
+        if stripped.startswith("/"):
+            # `set it     /logfare-api-setup <key>` — the command is the second
+            # half of the line, so only that half is highlighted.
+            head, _, cmd = line.partition(stripped)
+            t.append(head, style=palette.amber)
+            t.append(stripped, style=f"bold {palette.accent}")
+            continue
+        t.append(line, style=palette.amber)
+    title = Text("[ ⚠ SETUP NEEDED ]", style=f"bold {palette.amber}")
+    return Panel(t, title=title, title_align="left",
+                 border_style=palette.amber, padding=(0, 1))
+
+
 def warning_block(message: str, palette: Palette) -> Panel:
     t = Text(message, style=palette.amber)
     title = Text("[ ⚠ WARNING ]", style=f"bold {palette.amber}")
