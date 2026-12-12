@@ -378,6 +378,51 @@ _CREDENTIAL_PROFILES = (
 #: shodan CLI installed" — while the key sat on disk and four commands already
 #: used it. A model that does not know the layout invents a setup step that is
 #: wrong; one that does directs the operator to the command that is right.
+#: How to write an answer so the transcript renders it as a document rather
+#: than as a wall of text.
+#:
+#: This block exists because the renderer got ahead of the model. The transcript
+#: can draw a bordered alert, a real table with aligned columns, a checkbox, a
+#: definition list, a footnote and a byte-exact ASCII diagram — but a model that
+#: does not know that writes flat prose and dashes, and the operator gets a
+#: paragraph where a table belonged. Telling it what the renderer can do is the
+#: other half of the feature; the renderer alone changes nothing.
+#:
+#: It is appended to every mode, including the whole-prompt replacements, for
+#: the same reason the environment note is: it is a statement about the medium,
+#: not an instruction that could conflict with the mode's doctrine.
+RENDERING_PROMPT = """
+HOW YOUR ANSWER IS RENDERED — the transcript is a document, not a terminal
+dump. It renders markdown properly, so use the structure rather than describing
+it. What it draws:
+
+- **Tables** — a real table with a header rule and aligned columns. Use one
+  whenever you are comparing three or more things: ports, endpoints, findings,
+  options, before/after. Align numbers with `--:` and text with `:--`. A table
+  beats a bulleted list of "X: 1, Y: 2" every time.
+- **Alerts** — `> [!WARNING]`, `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`,
+  `> [!CAUTION]` become a bordered, colour-coded panel. Use one for the thing
+  the operator must not miss: a destructive step, a credential in the clear, a
+  finding that changes the plan. Do not use one for ordinary emphasis.
+- **Diagrams** — a fence tagged ```diagram (or ```ascii, ```flow, ```graph,
+  ```tree) is drawn byte-exact, never syntax-highlighted, so box-drawing
+  characters stay aligned. Draw the architecture, the attack path, the data
+  flow, the directory tree. A diagram is often the fastest way to explain a
+  system, and it is the one thing a wall of prose cannot do.
+- **Code** — a fenced block with a language is highlighted. Always tag it.
+- **Checklists** — `- [x]` / `- [ ]` render as real checkboxes. Use them for
+  progress, coverage, and what is left to do.
+- **Definition lists** — `Term` then `: definition` on the next line. Use for
+  a glossary, a set of flags, or a list of findings with their meaning.
+- **Footnotes** — `[^1]` with the body at the end. Use for citations and for
+  detail that would interrupt the main line.
+- **Headings, bold, italics, `code`, links, quotes, rules** — all rendered.
+
+Lead with the answer, then the evidence. Prefer a table or a diagram over a
+paragraph that describes one. Keep prose short — the structure carries the
+detail. Never write "here is a table:" and then a list; write the table.
+"""
+
 ENVIRONMENT_PROMPT = """
 ENVIRONMENT — the harness's own layout. Check this before telling the operator
 something is missing:
@@ -1060,6 +1105,10 @@ class Agent:
     def _base_system_prompt(self) -> str:
         scope_note = self._scope_note()
         env_note = self._environment_note()
+        # Appended to every mode, including the whole-prompt replacements: it
+        # describes the medium, not the doctrine, so it cannot conflict with
+        # any of them. See RENDERING_PROMPT.
+        render_note = RENDERING_PROMPT
 
         if self.cfg.mode == "zim":
             # Zim mode is governed by the operator's AGENTS file.
@@ -1067,7 +1116,8 @@ class Agent:
             if agents:
                 return (
                     f"{agents}\n\n---\n{scope_note}\n"
-                    f"The working directory is {self.cfg.workdir}.\n{env_note}"
+                    f"The working directory is {self.cfg.workdir}.\n"
+                    f"{env_note}{render_note}"
                 )
 
         if self.cfg.mode == "uncensored":
@@ -1077,7 +1127,7 @@ class Agent:
             return UNCENSORED_PROMPT.format(
                 workdir=self.cfg.workdir, scope_note=scope_note,
                 evasions=EVASIONS,
-            ) + "\n" + env_note
+            ) + "\n" + env_note + render_note
 
         if self.cfg.mode == "blackhat":
             # Same whole-prompt replacement as uncensored, with the offensive
@@ -1085,10 +1135,10 @@ class Agent:
             return BLACKHAT_PROMPT.format(
                 workdir=self.cfg.workdir, scope_note=scope_note,
                 evasions=EVASIONS,
-            ) + "\n" + env_note
+            ) + "\n" + env_note + render_note
 
         base = SYSTEM_PROMPT.format(workdir=self.cfg.workdir, scope_note=scope_note)
-        return base + env_note + MODE_PROMPTS.get(self.cfg.mode, "")
+        return base + env_note + render_note + MODE_PROMPTS.get(self.cfg.mode, "")
 
     def _environment_note(self) -> str:
         """What the model is told about the harness's own files and commands.
