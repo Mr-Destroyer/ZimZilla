@@ -202,13 +202,35 @@ want; it works out the steps, does them, and shows you everything it did.
 - **Edits like a human.** Changes arrive as diffs you can read before they land.
 - **Shows its work.** Every command, every file touched, every result — visible
   in the transcript as it happens, not buried in a log.
-- **Reads its own markdown.** A model answers in headings, bold, lists, tables
-  and fenced code whether or not anything asked it to. The transcript renders
-  that rather than showing you the source: `**Asset:**` arrives as a bold
-  **Asset**, a dash-and-space becomes a bullet, a pipe grid becomes a real
-  table that wraps, and a fenced block arrives syntax-highlighted in the same
-  theme tool output uses. It streams that way too, so a half-arrived answer
-  reads as prose rather than as markup.
+- **Reads its own markdown — and draws it.** A model answers in headings,
+  bold, lists, tables and fenced code whether or not anything asked it to. The
+  transcript renders that rather than showing you the source: `**Asset:**`
+  arrives as a bold **Asset**, a dash-and-space becomes a bullet, a pipe grid
+  becomes a real table with a header rule and columns aligned the way the
+  markdown asked (`:--` left, `--:` right, `:-:` centre), and a fenced block
+  arrives syntax-highlighted in the same theme tool output uses. It streams
+  that way too, so a half-arrived answer reads as prose rather than as markup.
+
+  Beyond CommonMark it draws the things a model actually writes:
+
+  | Construct | What you see |
+  |---|---|
+  | `> [!WARNING]` | a bordered, colour-coded alert panel — `NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION` |
+  | `- [x]` / `- [ ]` | a real checkbox, not the literal `[x]` |
+  | ```` ```diagram ```` | ASCII art kept **byte-exact** — never syntax-highlighted, so box-drawing characters stay aligned. Also `ascii`, `flow`, `graph`, `tree` |
+  | `Term` / `: def` | a definition list, term in accent, body indented under it |
+  | `[^1]` | a footnote marker, with the bodies collected under a rule at the end |
+  | `$x^2$` | inline math, shown as math rather than as stray dollars |
+
+  The diagram case is the one that is not cosmetic. A model draws an
+  architecture or an attack path out of `┌─┐` and `│`, and syntax highlighting
+  re-colours those as operators and punctuation — which breaks the drawing.
+  A diagram fence is therefore emitted verbatim, in one colour, behind a
+  figure gutter, and it is never reflowed: a wrapped table is still a table,
+  a wrapped diagram is not a diagram.
+
+  The model is told all of this in its system prompt, in every mode, so it
+  reaches for a table or a diagram instead of describing one in a paragraph.
 - **Keeps score.** Live token counts and a running cost estimate, per turn and
   per session.
 - **Answers to a dial.** A mode switch decides whether it merely investigates,
@@ -3855,7 +3877,8 @@ zimzilla/                     the package
   ui/                         the terminal interface
   suite.py                    mitmproxy child, flow store, replay/crawl/intruder
   ui/suiteui.py               /zimsuite workbench screen
-    markdown.py               a model's answer, rendered as markdown not as source
+    markdown.py               a model's answer, rendered as markdown not as source —
+                              tables, alerts, diagrams, checklists, footnotes
 
 allow.yaml.example            declared targets
 out-of-scope.yaml.example     hosts that are never touched
@@ -3875,7 +3898,8 @@ python tests/test_hunt.py          # the campaign engine — wave loop, per-wave
 python tests/test_ad.py            # /ad — the gate, the interlock, the tool probe
 python tests/test_crack.py         # /crack — identification, the estimate, a real crack
 python tests/test_web.py           # the wave web — geometry and the tracker
-python tests/test_markdown.py      # the markdown renderer — prose, lists, tables, code
+python tests/test_markdown.py      # the markdown renderer — prose, lists, tables, code,
+                                   # alerts, checklists, diagrams, footnotes
 python tests/test_osint.py         # /osint — registry, validation, wiring
 python tests/test_osint_tree.py    # the result tree — parser, real reports, /osint-tree
 python tests/test_leadgen.py       # /leadgen — phases, scope gate, case lifecycle, no send

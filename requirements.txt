@@ -27,6 +27,17 @@ pyyaml>=6.0
 # release can take away without anything here noticing until import time.
 markdown-it-py>=2.2.0
 
+# The markdown extensions the transcript renders: task lists (real checkboxes),
+# definition lists, footnotes and inline math. Same reasoning as the line above
+# — textual pulls this in today, and ZimZilla imports it directly. The renderer
+# degrades to plain CommonMark if it is ever absent, so this is a floor rather
+# than a hard requirement.
+mdit-py-plugins>=0.4.0
+
+# Bare URLs in an answer become links. Optional in the same way: the renderer
+# checks for it and carries on without it.
+linkify-it-py>=2.0.0
+
 # The image pane's renderer (/show_image). Pillow does the decode, EXIF
 # rotation and the resize that turns one picture into coloured half blocks.
 # It is imported lazily, so a harness without it still starts and only the

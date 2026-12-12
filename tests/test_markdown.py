@@ -303,6 +303,177 @@ def test_a_multi_block_answer_is_a_group() -> None:
     check("group: the Syntax sits among the prose", "Syntax" in kinds, str(kinds))
 
 
+# ---------------------------------------------------------------------------
+# The wider vocabulary: alerts, checklists, diagrams, deflists, footnotes
+# ---------------------------------------------------------------------------
+def test_a_github_alert_becomes_a_panel() -> None:
+    """``> [!WARNING]`` is a different kind of thing from the prose around it.
+
+    The border is what says so at a glance, which is why an alert is the one
+    block in an answer that gets one.
+    """
+    from rich.panel import Panel
+
+    src = "> [!WARNING]\n> the nonce is read but never compared\n"
+    r = M.markdown_renderable(src, P)
+    check("alert: the renderable is a Panel", isinstance(r, Panel),
+          type(r).__name__)
+    body = shown(src)
+    check("alert: the kind is in the title", "WARNING" in body, repr(body[:200]))
+    check("alert: the body is rendered", "never compared" in body, repr(body[:200]))
+    check("alert: the marker is gone", "[!WARNING]" not in body, repr(body[:200]))
+    check("alert: it is bordered", "╭" in body or "┌" in body, repr(body[:200]))
+
+    # Every kind the renderer knows, and the colour each maps to.
+    for kind in ("NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"):
+        out = shown(f"> [!{kind}]\n> body\n")
+        check(f"alert: {kind} renders", kind in out and "body" in out,
+              repr(out[:120]))
+
+    # A plain blockquote is still a blockquote, not an alert.
+    plain = flat("> just a quote")
+    check("alert: a plain quote is not a panel", "▌" in plain, repr(plain))
+
+
+def test_a_checklist_becomes_real_checkboxes() -> None:
+    """``- [x]`` is a checkbox, not the literal ``[x]``.
+
+    The tasklists plugin injects an ``<input>``; showing that as text would be
+    worse than the ``[x]`` it replaced, so it becomes the box it meant.
+    """
+    out = flat("- [x] done\n- [ ] todo\n")
+    check("checklist: a ticked box is drawn", "☑" in out, repr(out))
+    check("checklist: an empty box is drawn", "☐" in out, repr(out))
+    check("checklist: the literal marker is gone",
+          "[x]" not in out and "[ ]" not in out, repr(out))
+    check("checklist: the item text survives",
+          "done" in out and "todo" in out, repr(out))
+    # A task item carries its own marker, so a bullet in front of it would
+    # read as two list items.
+    check("checklist: no bullet is added in front of the box",
+          "• ☑" not in out and "•☑" not in out, repr(out))
+    # A plain bullet list is unaffected.
+    plain = flat("- one\n- two\n")
+    check("checklist: a plain list still gets bullets",
+          plain.count("•") == 2 and "☑" not in plain, repr(plain))
+
+
+def test_a_diagram_fence_is_never_highlighted() -> None:
+    """The alignment of the box characters *is* the content.
+
+    Pygments would recolour ``┌`` and ``│`` as operators and punctuation, which
+    breaks the drawing. A diagram fence is emitted verbatim instead.
+    """
+    art = ("┌────────┐     ┌────────┐\n"
+           "│ client │────▶│  edge  │\n"
+           "└────────┘     └────────┘\n")
+    for lang in ("diagram", "ascii", "flow", "graph", "tree"):
+        src = f"```{lang}\n{art}```\n"
+        r = M.markdown_renderable(src, P)
+        check(f"diagram: {lang} is not a Syntax", not isinstance(r, Syntax),
+              type(r).__name__)
+        body = shown(src)
+        # Byte-exact: every line of the art is present, unaltered.
+        for line in art.rstrip("\n").split("\n"):
+            check(f"diagram: {lang} keeps {line[:12]!r} intact", line in body,
+                  repr(body[:200]))
+        check(f"diagram: {lang} is marked as a figure", "│ " in body,
+              repr(body[:120]))
+
+    # A normal fence is still highlighted.
+    check("diagram: a python fence is still a Syntax",
+          isinstance(M.markdown_renderable("```python\nx = 1\n```\n", P), Syntax))
+
+
+def test_a_diagram_survives_a_narrow_terminal() -> None:
+    """A diagram is not reflowed — that would destroy it.
+
+    A table wraps because a wrapped table is still a table; a wrapped diagram
+    is not a diagram. So the art is emitted as-is and the pane scrolls.
+    """
+    art = "┌──────────────┐\n│ a wide box   │\n└──────────────┘\n"
+    src = f"```diagram\n{art}```\n"
+    for width in (80, 40, 24):
+        body = shown(src, width=width)
+        for line in art.rstrip("\n").split("\n"):
+            check(f"diagram: intact at {width} columns", line in body,
+                  repr(body[:160]))
+
+
+def test_a_definition_list_is_indented_under_its_term() -> None:
+    out = flat("Term\n: Definition one\n: Definition two\n")
+    check("deflist: the term is present", "Term" in out, repr(out))
+    check("deflist: both definitions are present",
+          "Definition one" in out and "Definition two" in out, repr(out))
+    check("deflist: the colon marker is gone", ": Definition" not in out,
+          repr(out))
+    lines = [ln for ln in out.split("\n") if ln.strip()]
+    check("deflist: the term leads", "Term" in lines[0], repr(lines))
+    check("deflist: the definitions are indented under it",
+          all(ln.startswith(" ") for ln in lines[1:]), repr(lines))
+
+
+def test_a_footnote_is_marked_and_collected() -> None:
+    src = "A claim[^1] worth citing.\n\n[^1]: The source.\n"
+    out = flat(src)
+    check("footnote: the marker is drawn", "[1]" in out, repr(out))
+    check("footnote: the raw syntax is gone", "[^1]" not in out, repr(out))
+    check("footnote: the body is collected", "The source." in out, repr(out))
+    check("footnote: the body is under a rule", "─" in out, repr(out))
+    check("footnote: the claim survives", "worth citing" in out, repr(out))
+
+
+def test_inline_math_is_shown_as_math() -> None:
+    out = flat("the key space is $2^{128}$ which is large")
+    check("math: the expression is present", "2^{128}" in out, repr(out))
+    check("math: the dollar delimiters are gone", "$" not in out, repr(out))
+    check("math: the sentence survives", "which is large" in out, repr(out))
+
+
+def test_a_bare_url_is_not_printed_twice() -> None:
+    """Linkify turns a bare URL into a link whose label *is* its target.
+
+    Printing ``<href>`` after it would show the same string twice, which is
+    what the first draft of the link handling did.
+    """
+    out = flat("see https://example.test/a for details")
+    check("link: a bare url appears once",
+          out.count("https://example.test/a") == 1, repr(out))
+    check("link: the sentence survives", "for details" in out, repr(out))
+    # A labelled link still shows its target — that is the whole point of it.
+    out = flat("see [the advisory](https://example.test/a) now")
+    check("link: a labelled link still shows its target",
+          "https://example.test/a" in out, repr(out))
+    check("link: and its label", "the advisory" in out, repr(out))
+
+
+def test_the_wider_vocabulary_streams_without_raising() -> None:
+    """Every new construct must survive being cut in half, like the old ones."""
+    full = ("# Head\n\n> [!WARNING]\n> alert body\n\n- [x] done\n- [ ] todo\n\n"
+            "Term\n: def one\n: def two\n\nA note[^1] and $x^2$.\n\n"
+            "[^1]: the body\n\n```diagram\n┌─┐\n└─┘\n```\n")
+    bad = []
+    for cut in range(len(full) + 1):
+        for fn in (M.markdown_text, M.markdown_renderable):
+            try:
+                fn(full[:cut], P)
+            except Exception as e:  # pragma: no cover - the failure this exists for
+                bad.append(f"cut {cut} {fn.__name__}: {type(e).__name__}: {e}")
+    check("stream: every prefix of the wider vocabulary renders", not bad,
+          "; ".join(bad[:3]))
+
+
+def test_the_streaming_form_never_builds_a_panel() -> None:
+    """The live line is a ``Text``; a Panel there would not update in place."""
+    src = "> [!WARNING]\n> body\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+    r = M.markdown_text(src, P)
+    check("stream: an alert flattens to Text", isinstance(r, Text),
+          type(r).__name__)
+    check("stream: the alert body is readable", "body" in str(r), repr(str(r))[:160])
+    check("stream: the alert kind is readable", "WARNING" in str(r),
+          repr(str(r))[:160])
+
+
 def test_the_streaming_form_is_always_flat_text() -> None:
     """The live line must be a ``Text`` — it is what ``Static.update`` takes."""
     src = "# Head\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```python\nx = 1\n```\n"
@@ -464,6 +635,16 @@ def main() -> int:
     test_a_fence_with_no_language_still_renders()
     test_a_bogus_language_does_not_raise()
     test_a_multi_block_answer_is_a_group()
+    test_a_github_alert_becomes_a_panel()
+    test_a_checklist_becomes_real_checkboxes()
+    test_a_diagram_fence_is_never_highlighted()
+    test_a_diagram_survives_a_narrow_terminal()
+    test_a_definition_list_is_indented_under_its_term()
+    test_a_footnote_is_marked_and_collected()
+    test_inline_math_is_shown_as_math()
+    test_a_bare_url_is_not_printed_twice()
+    test_the_wider_vocabulary_streams_without_raising()
+    test_the_streaming_form_never_builds_a_panel()
     test_the_streaming_form_is_always_flat_text()
     test_a_partial_answer_renders_without_raising()
     test_an_unclosed_fence_does_not_swallow_the_rest()
