@@ -484,7 +484,9 @@ normal update should install mitmproxy automatically.
 --deny PATH          hosts that are never touched
 --agents PATH        the doctrine file `zim` mode follows (default: workdir,
                      its parent, ~/.zimzilla, then ~)
---theme {green,amber,cyan,system}
+--theme NAME|COLOUR  green | amber | cyan | system, or any colour
+                     (purple, red, #a020f0, rgb(160,32,240)) — the rest of
+                     the palette is derived from it
 --rain               start with matrix rain on
 --no-rain            no rain anywhere
 --no-think           never show the model's own reasoning
@@ -2271,7 +2273,7 @@ startup and then ignored. Rename it to `allow.yaml` or `out-of-scope.yaml`.
 | `/usage [reset]` | all-time models, sources, tokens, cost and a 14-day graph |
 | `/memory [add\|forget\|clear]` | inspect or edit what ZimZilla remembers about you |
 | `/scope` | scope status and entries |
-| `/theme green\|amber\|cyan\|system` | switch palette — `system` adopts the terminal's own colours |
+| `/theme <name\|colour>` | switch palette — `green`, `amber`, `cyan`, `system` (adopts the terminal's own colours), or **any colour**: `purple`, `red`, `#a020f0`, `rgb(160,32,240)`. A colour is derived into a whole palette — primary, accent, dim — so the UI reads as one system rather than a recoloured primary on green chrome |
 | `/rain` | toggle the matrix rain |
 | `/think` | show the model's own reasoning — where the endpoint forwards it |
 | `/voice [on\|off]` | spoken launch greeting and end-of-turn recap |
@@ -3845,8 +3847,9 @@ zimzilla/                     the package
   bridge.py                   the generated bridge's tools — Kdenlive MLT + desktop
   opencode.py                 /zim-opencode — the proxy pool, rotation, and the launch
   update.py                   launch-time check for new commits
-  theme.py                    green / amber / cyan / system palettes, and the
-                              remembered choice ($ZIMZILLA_HOME/current-theme)
+  theme.py                    green / amber / cyan / system palettes, any-colour
+                              derivation, and the remembered choice
+                              ($ZIMZILLA_HOME/current-theme)
   termbg.py                   asks the terminal for its own background
   termcolors.py               ...and for its foreground and 16 ANSI slots
   ui/                         the terminal interface
