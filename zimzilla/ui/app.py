@@ -4986,7 +4986,13 @@ class ZimZillaApp(App):
             active = sources_mod.active_key(self.cfg.base_url)
             t = Text()
             t.append("  UPSTREAM SOURCES\n\n", style=f"bold {p.accent}")
-            for k, src in found.items():
+            # Listed in the order a launch would pick from, not in
+            # `discover()`'s insertion order. That order put Logfare first
+            # unconditionally, so the list said "Logfare" at the top of a
+            # machine that would actually open on NVIDIA — the same wrong
+            # answer the launch ranking was written to stop giving.
+            for k, src in sorted(found.items(),
+                                 key=lambda kv: sources_mod.rank(kv[0])):
                 mark = "◉" if k == active else "○"
                 style = f"bold {p.accent}" if k == active else p.primary
                 t.append(f"  {mark} {k:<12}", style=style)
@@ -5028,7 +5034,12 @@ class ZimZillaApp(App):
             # source you cannot see is one you cannot switch to. Both list from
             # their credential, like TokenHarbour; UnoRouter additionally has a
             # public catalog, so "no key" is not a dead end for it.
-            for _kind, _mod, _label, _setup in (
+            #
+            # Sorted by the launch ranking for the same reason the rows above
+            # are: this half of the list is a hand-written tuple, and a tuple
+            # is an order nobody chose. NVIDIA and TryFlama belong at the top
+            # of it, not wherever they were appended.
+            for _kind, _mod, _label, _setup in sorted((
                 ("openrouter", or_mod, "OpenRouter", "/openrouter-api-setup"),
                 ("unorouter", uno_mod, "UnoRouter", "/unorouter-api-setup"),
                 ("unrestricted", unr_mod, "unrestricted.sh",
@@ -5051,7 +5062,7 @@ class ZimZillaApp(App):
                 ("inferbase", ib_mod, "Inferbase", "/inferbase-api-setup"),
                 ("flex", flex_mod, "Flex playground", "no key needed"),
                 ("gemini", gm_mod, "Google Gemini", "/gemini-api-setup"),
-            ):
+            ), key=lambda row: sources_mod.rank(row[0])):
                 # IteraCompute and InfronAI have local proxies, so when their
                 # profiles exist they are already listed above by discover() —
                 # with a port and a live health state, which is more than this

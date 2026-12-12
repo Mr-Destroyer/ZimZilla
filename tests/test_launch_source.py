@@ -292,6 +292,41 @@ def test_setup_reports_the_route_a_launch_will_use() -> None:
           'printf \'  Route:  %s\\n\' "$DIRECT_BASE_URL"' not in setup)
 
 
+# ---------------------------------------------------------------------------
+# 7 — the listing agrees with the launch
+# ---------------------------------------------------------------------------
+
+def test_the_listing_is_sorted_by_the_ranking() -> None:
+    """``/zim-source`` must not put Logfare at the top of a machine on NVIDIA.
+
+    The launch fix alone was not enough: the listing iterated ``discover()``'s
+    insertion order, which builds Logfare first, so the screen still said
+    "Logfare" at the top of a session that would actually open on NVIDIA. The
+    operator reads that list to find out what is live, and it was answering a
+    different question from the one the launcher asks.
+    """
+    order = list(sources_mod.LAUNCH_ORDER)
+    check("listing: rank() follows LAUNCH_ORDER",
+          [sources_mod.rank(k) for k in order] == list(range(len(order))),
+          str([sources_mod.rank(k) for k in order[:4]]))
+    check("listing: an unranked source sorts last, not first",
+          sources_mod.rank("not-a-real-source") == len(order),
+          str(sources_mod.rank("not-a-real-source")))
+    check("listing: nvidia sorts before logfare",
+          sources_mod.rank("nvidia") < sources_mod.rank("logfare"))
+    check("listing: logfare is the last ranked source",
+          sources_mod.rank("logfare") == len(order) - 1,
+          str(sources_mod.rank("logfare")))
+
+    # The screen itself: the two loops that build it must both sort.
+    app = (ROOT / "zimzilla" / "ui" / "app.py").read_text(encoding="utf-8")
+    check("listing: the discover() rows are sorted by rank",
+          "sorted(found.items(),\n                                 key=lambda kv: sources_mod.rank(kv[0]))"
+          in app)
+    check("listing: the hand-written rows are sorted by rank",
+          "key=lambda row: sources_mod.rank(row[0])" in app)
+
+
 def main() -> int:
     test_a_remembered_selection_wins()
     test_a_remembered_selection_without_a_key_does_not_win()
@@ -303,6 +338,7 @@ def main() -> int:
     test_the_launcher_repeats_the_same_order()
     test_the_launcher_skips_a_template_profile()
     test_setup_reports_the_route_a_launch_will_use()
+    test_the_listing_is_sorted_by_the_ranking()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print(f"\n{passed}/{len(RESULTS)} passed")

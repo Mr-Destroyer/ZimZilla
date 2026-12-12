@@ -1835,6 +1835,22 @@ def launch_source() -> str | None:
     return None
 
 
+def rank(key: str) -> int:
+    """Where *key* sits in :data:`LAUNCH_ORDER` — lower is preferred.
+
+    A source the order does not name sorts after every one it does, so an
+    unranked route is still listed rather than dropped: the order is a
+    preference, not a filter. Used by the ``/zim-source`` listing so the list
+    reads in the same order a launch would pick from it — the two disagreeing
+    is how "it always shows Logfare first" survived the launch fix, because the
+    listing was still iterating ``discover()``'s insertion order.
+    """
+    try:
+        return LAUNCH_ORDER.index(key)
+    except ValueError:
+        return len(LAUNCH_ORDER)
+
+
 def _has_credential(key: str) -> bool:
     """Whether *key* has a credential in force, without naming an endpoint.
 
