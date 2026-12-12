@@ -25,7 +25,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from ..osint import KIND_ORDER as OSINT_KIND_ORDER
-from ..theme import THEME_NAMES, Palette
+from ..theme import Palette, theme_choices
 
 # (command, description)
 SLASH_COMMANDS: list[tuple[str, str]] = [
@@ -41,7 +41,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/voice", "spoken launch greeting and turn recaps — /voice on|off"),
     ("/discord-rpc", "show ZimZilla on your Discord profile"),
     ("/effort", "raise or lower how hard the model thinks: low | medium | high | off"),
-    ("/theme", "switch palette: green | amber | cyan | system"),
+    ("/theme", "switch palette: green | amber | cyan | system | any colour"),
     ("/zim-logfare", "switch upstream to Logfare (direct, all models)"),
     ("/logfare-api-setup", "use your own Logfare key (none ships)"),
     ("/logfare-models", "fetch the live catalog; show what is up"),
@@ -167,9 +167,10 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
 ]
 
 MODE_NAMES = ["auto", "edits", "plan", "zim", "danger", "uncensored", "blackhat"]
-# THEME_NAMES is imported from theme.py rather than declared here, so the popup
-# and `/theme` cannot disagree about which themes exist — the two lists had
-# already drifted apart once.
+# The theme list comes from theme.py rather than being declared here, so the
+# popup and `/theme` cannot disagree about which themes exist — the two lists
+# had already drifted apart once. `theme_choices()` adds the common colours on
+# top of the curated names; `/theme` itself takes any colour at all.
 
 MAX_ROWS = 8
 MAX_FILES = 200
@@ -415,7 +416,10 @@ class CompletionPopup(VerticalScroll):
                 arg = parts[1].lower() if len(parts) > 1 else ""
                 pool = {
                     "mode": MODE_NAMES,
-                    "theme": THEME_NAMES,
+                    # The curated themes plus the common colours. `/theme`
+                    # accepts any colour at all, so this is a shortcut, not a
+                    # whitelist — typing `#a020f0` works without appearing here.
+                    "theme": theme_choices(),
                     "osint": OSINT_KIND_ORDER,
                     "phish": ["stop", "status"],
                     # Only `tools` — the rest of `/ad`'s arguments are flags,

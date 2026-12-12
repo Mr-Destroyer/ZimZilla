@@ -30,7 +30,23 @@ from . import unorouter as uno_mod
 from . import update as update_mod
 from .config import KNOWN_MODELS, Config, DEFAULT_MODEL, find_agents_file
 from .scope import find_legacy_scope
-from .theme import THEME_NAMES, current_theme
+from .theme import THEME_HELP, THEME_NAMES, current_theme, is_custom
+
+
+def _theme_arg(value: str) -> str:
+    """Validate ``--theme``: a curated name, ``system``, or any colour.
+
+    ``choices=`` cannot express this — the set of colours is every colour — so
+    the check is a type function instead. It returns the value unchanged (the
+    palette is resolved later, by ``get_palette``) and raises the argparse error
+    for anything that is neither, so a typo on the command line is reported
+    rather than silently launching green.
+    """
+    name = (value or "").strip().lower()
+    if name in THEME_NAMES or is_custom(name):
+        return name
+    raise argparse.ArgumentTypeError(
+        f"unknown theme {value!r} — expected {THEME_HELP}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -65,8 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
                              "MCP is the operator's own connected code)")
     parser.add_argument("--no-voice", action="store_true",
                         help="do not speak the launch greeting or turn recaps")
-    parser.add_argument("--theme", default=None, choices=THEME_NAMES,
-                        help="colour theme (system = match the terminal's own colours)")
+    parser.add_argument("--theme", default=None, type=_theme_arg,
+                        metavar="NAME|COLOUR",
+                        help="colour theme: green | amber | cyan | system, or any "
+                             "colour (purple, red, #a020f0) — system matches the "
+                             "terminal's own colours")
     parser.add_argument("--rain", action="store_true",
                         help="start with matrix rain on in the shell (off by default for readability)")
     parser.add_argument("--no-rain", action="store_true",

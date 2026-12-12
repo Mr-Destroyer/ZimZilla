@@ -83,8 +83,9 @@ from .. import wandb as wb_mod
 from ..agent import Agent, Deliverable
 from ..config import KNOWN_MODELS, MODES, Config, find_agents_file, price_for
 from ..scope import Scope
-from ..theme import (SYSTEM_THEME, THEME_NAMES, THINKING_VERBS, agent_color,
-                     get_palette, set_current_theme)
+from ..theme import (SYSTEM_THEME, THEME_HELP, THEME_NAMES, THINKING_VERBS,
+                     agent_color, get_palette, is_custom, set_current_theme,
+                     theme_choices)
 from . import renderers as R
 from .markdown import markdown_renderable
 from .boot import BootScreen
@@ -1053,7 +1054,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
     ]),
     ("appearance", "APPEARANCE", "how the harness looks", [
         ("/rain", "toggle the matrix-rain background"),
-        ("/theme green|amber|cyan|system", "switch the color theme"),
+        ("/theme <name|colour>", "switch the color theme — green, amber, cyan, system, or any colour"),
     ]),
 ]
 
@@ -4867,12 +4868,25 @@ class ZimZillaApp(App):
             "request — that is not a failed turn")
 
     def _cmd_theme(self, args) -> None:
+        # `/theme` is called with a list from the command line and with a bare
+        # string from the ctrl+k menu, so normalise both to a list of words.
+        if isinstance(args, str):
+            args = args.split()
+        args = [str(a) for a in (args or [])]
         if not args:
-            self._sys_line("usage: /theme " + " | ".join(THEME_NAMES), warn=True)
+            self._sys_line("usage: /theme " + THEME_HELP, warn=True)
             return
-        name = args[0].lower()
-        if name not in THEME_NAMES:
-            self._sys_line(f"unknown theme: {name}", warn=True)
+        # A colour can contain spaces — `rgb(160, 32, 240)` arrives as three
+        # args because the command line is split on whitespace. Try the first
+        # word, then the whole tail rejoined, so both spellings work.
+        name = args[0].strip().lower()
+        if name not in THEME_NAMES and not is_custom(name):
+            joined = "".join(args).strip().lower()
+            if is_custom(joined):
+                name = joined
+        if name not in THEME_NAMES and not is_custom(name):
+            self._sys_line(
+                f"unknown theme: {name} — try " + THEME_HELP, warn=True)
             return
         self.theme_name = name
         self.palette = get_palette(name, self.term_bg, colors=self.term_colors)
@@ -4889,6 +4903,13 @@ class ZimZillaApp(App):
             self._sys_line(
                 "theme switched to system — but this terminal did not report "
                 "its colours, so the green palette is showing", warn=True)
+            return
+        if is_custom(name):
+            # Name the colour that was actually rendered, not just what was
+            # typed: `purple` is lifted into the neon band, so the hex is the
+            # honest answer to "what am I looking at".
+            self._sys_line(
+                f"theme switched to {name} — {self.palette.primary}", ok=True)
             return
         self._sys_line(f"theme switched to {name}", ok=True)
 
@@ -8194,6 +8215,15 @@ class ZimZillaApp(App):
         try:
             theme = p.rich_theme()
             self.register_theme(theme)
+            # Drop custom themes left over from earlier `/theme <colour>` calls.
+            # Each colour registers under its own id (`zim-custom-a020f0`), so
+            # cycling through colours would otherwise grow the registry for the
+            # life of the session. Only the active one is kept; the curated
+            # palettes are never touched, because they are re-registered on
+            # demand and their ids are stable.
+            for name in [n for n in getattr(self, "_registered_themes", {})
+                         if n.startswith("zim-custom-") and n != theme.name]:
+                self._registered_themes.pop(name, None)
             self.theme = theme.name
             # Re-registering under the same name does NOT repaint: Textual's
             # `theme` reactive is skipped when the value it is set to is the one
@@ -12566,8 +12596,9 @@ class ZimZillaApp(App):
                 run=(lambda n=name: self._set_mode(n)),
             ))
 
-        # Themes.
-        for name in THEME_NAMES:
+        # Themes. The curated ones plus the common colours — `/theme` takes any
+        # colour at all, so this is a shortcut rather than the whole list.
+        for name in theme_choices():
             entries.append(PaletteEntry(
                 key=f"theme:{name}", title=f"theme {name}", group="theme",
                 run=(lambda n=name: self._cmd_theme([n])),
