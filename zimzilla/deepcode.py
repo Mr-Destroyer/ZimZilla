@@ -60,6 +60,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from .sources import ZIMZILLA_HOME
+
 DEFAULT_API_ORIGIN = "https://api.deepai.org"
 CHAT_PATH = "/deepai_code/chat/completions"
 #: The catalog route on the API root. It has its own name because the disk
@@ -96,6 +98,9 @@ CACHE_FILE = Path(
     os.path.expanduser("~/.deepai-code/userdata/deepai/pi/deepai/models.json")
 )
 MACHINE_ID_PATHS = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+#: Fallback machine id file, written once and reused so the header is stable
+#: across restarts on hosts (Android, containers) that have no /etc/machine-id.
+MACHINE_ID_FALLBACK = ZIMZILLA_HOME / "deepai" / "machine-id"
 
 #: Slug -> human name, for the 11 free models verified working.
 FREE_MODELS: dict[str, str] = {
@@ -174,7 +179,14 @@ def load_api_key() -> Optional[str]:
 
 
 def load_machine_id() -> Optional[str]:
-    """sha256 of the system machine-id — same header the app sends."""
+    """sha256 of the system machine-id — same header the app sends.
+
+    On hosts without /etc/machine-id (Android, some containers) there is no
+    system id to read, so a persistent fallback is written under the ZimZilla
+    home and reused. The header is always populated — the switch must not
+    hard-fail just because the machine has no machine-id file; the api key is
+    what authenticates, and the machine id is only a fingerprint.
+    """
     env_mid = os.environ.get("DEEPAI_MACHINE_ID")
     if env_mid:
         return env_mid
@@ -186,7 +198,20 @@ def load_machine_id() -> Optional[str]:
                 return hashlib.sha256(raw.encode()).hexdigest()
         except Exception:
             continue
-    return None
+    # No system machine-id: use a stable per-install fallback.
+    try:
+        MACHINE_ID_FALLBACK.parent.mkdir(parents=True, exist_ok=True)
+        if not MACHINE_ID_FALLBACK.exists():
+            import secrets
+            MACHINE_ID_FALLBACK.write_text(secrets.token_hex(32), encoding="utf-8")
+            os.chmod(MACHINE_ID_FALLBACK, 0o600)
+        raw = MACHINE_ID_FALLBACK.read_text(encoding="utf-8").strip()
+        if raw:
+            return hashlib.sha256(raw.encode()).hexdigest()
+    except OSError:
+        pass
+    # Last resort: a constant so the header is still sent rather than absent.
+    return hashlib.sha256(b"zimzilla-deepai-fallback").hexdigest()
 
 
 def load_cached_models() -> list[dict]:
