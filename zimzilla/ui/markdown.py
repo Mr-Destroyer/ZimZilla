@@ -89,6 +89,7 @@ from rich.table import Table
 from rich.text import Text
 
 from ..theme import Palette
+from . import structures as structures_mod
 
 #: ``commonmark`` for the spec, plus the extensions a model actually uses.
 #: ``table`` is a GitHub extension rather than CommonMark proper, and answers
@@ -138,7 +139,7 @@ _RULE_WIDTH = 44
 _DIAGRAM_LANGS = frozenset({
     "diagram", "ascii", "asciiart", "art", "flow", "flowchart", "graph",
     "tree", "boxes", "box", "figure", "topology", "network",
-})
+} | structures_mod.STRUCTURE_LANGS)
 
 #: GitHub's alert syntax, which models emit unprompted. The colour is the
 #: palette attribute, so an alert reads as urgent in every theme — including a
@@ -371,6 +372,12 @@ def _code_block(code: str, info: str, palette: Palette, *, rich: bool):
     """A fenced block: highlighted as code, or flattened to plain text."""
     lang = (_INFO_RE.match(info or "").group(1) or "text")
     code = code.rstrip("\n")
+    # A structure fence (```tree, ```galaxy, …) draws the body inside a named
+    # shape instead of highlighting it as code. Aliases are resolved first.
+    structure = structures_mod.STRUCTURES.get(
+        structures_mod.STRUCTURE_ALIASES.get(lang.lower(), lang.lower()))
+    if structure is not None:
+        return structure(code.split("\n"), palette)
     if lang.lower() in _DIAGRAM_LANGS:
         return _diagram(code, palette)
     if rich:
