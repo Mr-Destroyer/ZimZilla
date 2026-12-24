@@ -44,6 +44,7 @@ from .. import crownllm as cl_mod
 from .. import kenari as kn_mod
 from .. import tryflama as tf_mod
 from .. import dashpacket as dp_mod
+from .. import sybil as sb_mod
 from .. import antseed as as_mod
 from .. import effort as effort_mod
 from .. import flex as flex_mod
@@ -982,6 +983,8 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/inferx-models", "the live catalog — what this harness can drive"),
         ("/inferbase-api-setup <key>", "store your Inferbase API key (api.inferbase.ai)"),
         ("/inferbase-models", "the live catalog — every model, priced, free band first"),
+        ("/sybil-api-setup [key]", "store your Sybil API key (free until January 1)"),
+        ("/sybil-models", "the live catalog — every model, free during the preview"),
         ("/flex-models", "the playground's twelve models and its three hard limits"),
         ("/gemini-api-setup [key]", "store your Google AI Studio key (free tier)"),
         ("/gemini-models", "the live catalog — what the free tier can actually call"),
@@ -2984,6 +2987,7 @@ class ZimZillaApp(App):
         # Packet.ai's three, on the same terms: a mode-600 write, a catalogue
         # read, and a client rebuild. None of them starts a turn.
         "dashpacket-api-setup", "dashpacket-models", "zim-dashpacket",
+        "sybil-api-setup", "sybil-models", "zim-sybil",
         "aihubmix-api-setup", "aihubmix-models", "zim-aihubmix",
         "beatapi-api-setup", "beatapi-models", "zim-beatapi",
         "coarena-api-setup", "coarena-models", "zim-coarena",
@@ -3174,6 +3178,9 @@ class ZimZillaApp(App):
             "dashpacket-api-setup": lambda a: self._cmd_gateway_key(
                 "dashpacket", a),
             "dashpacket-models": lambda a: self._cmd_models(["dashpacket"]),
+            "zim-sybil": lambda a: self._cmd_zim_source("sybil", a),
+            "sybil-api-setup": lambda a: self._cmd_gateway_key("sybil", a),
+            "sybil-models": lambda a: self._cmd_models(["sybil"]),
             "zim-aihubmix": lambda a: self._cmd_zim_gateway("aihubmix"),
             "aihubmix-api-setup": lambda a: self._cmd_gateway_key("aihubmix", a),
             "aihubmix-models": lambda a: self._cmd_models(["aihubmix"]),
@@ -3498,6 +3505,12 @@ class ZimZillaApp(App):
         # "free (launch)" instead of billing at the estimate table.
         dp_catalog = (dp_mod.cached_free_models()
                       if active == "dashpacket" else None)
+        # Sybil's is fetched too, and is read once here for the same reason as
+        # the others: the fetch is the slow part and this is a render. Every
+        # entry is free during the preview, so this is what makes /model say
+        # "free (preview)" instead of billing at the estimate table.
+        sb_catalog = (sb_mod.cached_models()
+                      if active == "sybil" else None)
         # AIHubMix's is fetched too. Read once here for the same reason as the
         # others: the fetch is the slow part and this is a render.
         ah_catalog = (ah_mod.cached_models()
@@ -3760,6 +3773,12 @@ class ZimZillaApp(App):
                     " — /deepai-models shows the free\nones; free means unmetered "
                     "(theosPerRequest == 0), paid ids are not offered\n",
                     style=p.dim)
+            elif active == "sybil":
+                t.append(
+                    f"  catalog {_catalog_clause(sb_mod.catalog_age(), sb_mod.CACHE_TTL)}"
+                    " — /sybil-models lists every chat model the key can reach, "
+                    "all free during the preview\n",
+                    style=p.dim)
             self.query_one(ChatPane).write_block(t)
             return
         name = args[0]
@@ -3803,7 +3822,7 @@ class ZimZillaApp(App):
                       "logfare", "aihubmix", "beatapi", "unrestricted",
                       "respan", "moonmath", "coarena", "iteracompute",
                       "infronai", "nvidia", "inferx", "inferbase", "deepai",
-                      "tryflama", "dashpacket") and (
+                      "tryflama", "dashpacket", "sybil") and (
                 models is None or check_name not in models):
             fetched = None
             if active == "tokenharbour":
@@ -3899,6 +3918,17 @@ class ZimZillaApp(App):
                     fetched = list(got) if got else None
                 else:
                     fetched = list(dp_catalog)
+            elif active == "sybil":
+                # Sybil's catalog is key-gated — the credential is what makes
+                # this list exist — and every chat id is offered. Fetched when
+                # the cache is cold or expired so a live model is not refused
+                # against a stale list.
+                if sb_catalog is None:
+                    creds = sb_mod.load_credentials()
+                    got, _ = sb_mod.fetch_models(creds[0] if creds else "")
+                    fetched = [m for m in (got or []) if m.chat] or None
+                else:
+                    fetched = list(sb_catalog)
             elif active == "aihubmix":
                 # Keyless like OpenRouter's and UnoRouter's: /api/v1/models
                 # answers with no credential. Fetched rather than read from the
@@ -4028,6 +4058,8 @@ class ZimZillaApp(App):
                     tf_catalog = fetched
                 elif active == "dashpacket":
                     dp_catalog = fetched
+                elif active == "sybil":
+                    sb_catalog = fetched
                 elif active == "aihubmix":
                     ah_catalog = fetched
                 elif active == "beatapi":
@@ -4221,6 +4253,15 @@ class ZimZillaApp(App):
             found = dp_mod.model_for(name, dp_catalog)
             if found is not None:
                 return "free (launch)" if found.tools else "free (launch) · no tools"
+            return "unpriced"
+        if sb_mod.is_sybil(self.cfg.base_url):
+            # Sybil is free during the preview — the catalog publishes no price
+            # at all, so the estimate table would be printing a figure nothing
+            # here can know. A catalogue entry reads "free (preview)"; an id the
+            # catalogue does not know reads "unpriced" rather than a guess.
+            found = sb_mod.model_for(name, sb_catalog)
+            if found is not None:
+                return "free (preview)"
             return "unpriced"
         if ix_mod.is_inferx(self.cfg.base_url):
             # Same reasoning as the NVIDIA branch above: the call is covered by
@@ -5050,6 +5091,7 @@ class ZimZillaApp(App):
                 ("kenari", kn_mod, "Kenari", "/kenari-api-setup"),
                 ("tryflama", tf_mod, "TryFlama", "/tryflama-api-setup"),
                 ("dashpacket", dp_mod, "Packet.ai", "/dashpacket-api-setup"),
+                ("sybil", sb_mod, "Sybil", "/sybil-api-setup"),
                 ("aihubmix", ah_mod, "AIHubMix", "/aihubmix-api-setup"),
                 ("beatapi", bp_mod, "BeatAPI", "/beatapi-api-setup"),
                 ("iteracompute", ic_mod, "IteraCompute",
@@ -5080,7 +5122,7 @@ class ZimZillaApp(App):
                     t.append(f":{_mod.PROXY_PORT}  {_label:<12} ",
                              style=p.primary)
                 elif _kind in ("nvidia", "inferx", "inferbase", "flex",
-                               "gemini", "tryflama", "dashpacket"):
+                               "gemini", "tryflama", "dashpacket", "sybil"):
                     # Neither hosted-by-us nor proxied: the upstream is reached
                     # directly, so the row says so the way Token Juice's does.
                     # There is no port, and "proxy down" would be a lie.
@@ -5139,6 +5181,7 @@ class ZimZillaApp(App):
                      "                 /zim-inferx,  /zim-inferbase,\n"
                      "                 /zim-flex,  /zim-gemini,\n"
                      "                 /zim-tryflama,  /zim-dashpacket,\n"
+                     "                 /zim-sybil,\n"
                      "                 or  /zim-antseed\n",
                      style=p.dim)
             # Any route that is present but parked is named once here, so the
@@ -5222,6 +5265,16 @@ class ZimZillaApp(App):
                 self._sys_line(
                     "Packet.ai is not set up on this machine — set your key with "
                     "/dashpacket-api-setup <hai_tf- key> (from packet.ai)",
+                    warn=True)
+                return
+            if key == "sybil":
+                # Same shape as TryFlama and Dashpacket: the catalogue is
+                # key-gated, so until this command writes a profile there is not
+                # even a model list to show — the Models route answers 401
+                # without one.
+                self._sys_line(
+                    "Sybil is not set up on this machine — set your key with "
+                    "/sybil-api-setup <key> (from sybil.com)",
                     warn=True)
                 return
             if key == "flex":
@@ -5454,6 +5507,8 @@ class ZimZillaApp(App):
             return "/tryflama-api-setup <tf_sk_ key>"
         if src.key == "dashpacket":
             return "/dashpacket-api-setup <hai_tf- key>"
+        if src.key == "sybil":
+            return "/sybil-api-setup <key>"
         if src.key == "flex":
             # There is no key to replace, so the honest answer is the route
             # itself rather than a setup command that does not exist.
@@ -5752,6 +5807,20 @@ class ZimZillaApp(App):
                 ok = True
                 detail = f"{len(models)} models"
                 ids = [m.id for m in models if m.chat]
+        elif src.key == "sybil":
+            # Sybil's Models route is **key-gated** (401 without a credential),
+            # so the probe *is* the key check — no separate verify call, and a
+            # rate limit cannot fail a working key because only a 401/403 does.
+            # Read through the module rather than `openai_compat.probe` so the
+            # switch warms the same cache `/model` and `/sybil-models` read:
+            # one round-trip does both jobs.
+            models, err = sb_mod.fetch_models(token or "")
+            if models is None:
+                ok, detail, ids = False, err, []
+            else:
+                ok = True
+                detail = f"{len(models)} models"
+                ids = [m.id for m in models if m.chat]
         elif src.key == "flex":
             # Neither of the two cases above, because there is no credential to
             # check and no Models route to probe: the playground authenticates
@@ -5776,7 +5845,7 @@ class ZimZillaApp(App):
                "nvidia": nv_mod, "wandb": wb_mod, "inferx": ix_mod,
                "inferbase": ib_mod, "flex": flex_mod,
                "gemini": gm_mod, "tryflama": tf_mod,
-               "dashpacket": dp_mod}.get(src.key)
+               "dashpacket": dp_mod, "sybil": sb_mod}.get(src.key)
         if mod is not None:
             try:
                 fresh = mod.default_free_model()
@@ -6145,6 +6214,31 @@ class ZimZillaApp(App):
             self._sys_line(f"TryFlama key check failed: {detail}", warn=True)
 
     @work(exclusive=True, thread=True)
+    def _verify_sybil_key(self, token: str) -> None:
+        """Prove a just-stored Sybil key with one read-only request. Blocking.
+
+        Runs on the worker thread: ``/sybil-api-setup`` must not stall the UI
+        on a network call, and the answer is worth having before the first turn
+        rather than after it. The probe is ``GET /v1/models`` — the route that
+        answers 401 without a credential — and its reply carries the catalogue,
+        so the same round-trip says how many models the key can reach.
+        """
+        ok, detail = sb_mod.verify_key(token)
+        self.call_from_thread(self._report_sybil_key, ok, detail)
+
+    def _report_sybil_key(self, ok: bool, detail: str) -> None:
+        """Say what the probe found, without claiming more than it proved.
+
+        ``ok`` is False only for a rejected key or an unreachable host; a 429 or
+        5xx comes back True with the reason in ``detail``, so the line names the
+        check rather than declaring the key good or bad.
+        """
+        if ok:
+            self._sys_line(f"Sybil key check: {detail}", ok=True)
+        else:
+            self._sys_line(f"Sybil key check failed: {detail}", warn=True)
+
+    @work(exclusive=True, thread=True)
     def _verify_coarena_key(self, token: str) -> None:
         """Prove a just-stored Coarena key with one read-only request. Blocking.
 
@@ -6348,6 +6442,12 @@ class ZimZillaApp(App):
         # read/write against a mode-600 profile.
         if kind == "dashpacket":
             return dp_mod, "Packet.ai"
+        # Direct-only and key-owned, like Dashpacket one line up: `/zim-sybil`
+        # goes through `_cmd_zim_source`, and this is what lets
+        # `/sybil-api-setup` share the key-handling code — the same read/write
+        # against a mode-600 profile.
+        if kind == "sybil":
+            return sb_mod, "Sybil"
         if kind == "wandb":
             return wb_mod, "wandb.ai inference"
         # Direct-only and key-owned, like wandb one line up: `/zim-inferx` goes
@@ -6876,6 +6976,17 @@ class ZimZillaApp(App):
                 t.append(f"{mod.KEY_PREFIX}  · free plan: no card, 5,000 "
                          "requests a month,\n                models up to "
                          "$2.00 per 1M output tokens included\n", style=p.dim)
+            if kind == "sybil":
+                t.append("  get a key at  ", style=p.dim)
+                t.append("https://sybil.com — API keys\n", style=p.primary)
+                t.append("  keys start    ", style=p.dim)
+                t.append(f"{mod.KEY_PREFIX}  · free until January 1, then "
+                         "per-token pricing\n", style=p.dim)
+                t.append("  note:        ", style=p.dim)
+                t.append(
+                    "the catalog is key-gated — /sybil-models needs the key "
+                    "before it can list anything.\n", style=p.dim,
+                )
             t.append(f"  stored in     {mod.PROFILE}\n", style=p.dim)
             self.query_one(ChatPane).write_block(t)
             return
@@ -6917,6 +7028,12 @@ class ZimZillaApp(App):
             # just stored, and the same reply carries the catalogue. Off the UI
             # thread: it is a network call.
             self._verify_dashpacket_key(key)
+        if kind == "sybil":
+            # Sybil's Models route is key-gated — 401 without a credential,
+            # 401 with a bad one — so one read-only GET proves the key that was
+            # just stored, and the same reply carries the catalogue. Off the UI
+            # thread: it is a network call.
+            self._verify_sybil_key(key)
         if kind == "inferbase" and ib_mod.is_inferbase(self.cfg.base_url):
             # The route is direct and the client already holds the *old* token,
             # which it read from the profile at switch time. Without this the
@@ -7526,7 +7643,7 @@ class ZimZillaApp(App):
                  "beatapi", "coarena",
                  "moonmath", "iteracompute", "infronai", "nvidia", "wandb",
                  "inferx", "inferbase", "flex", "gemini", "deepai",
-                 "tryflama", "dashpacket"}
+                 "tryflama", "dashpacket", "sybil"}
         if key not in known:
             self._sys_line(
                 f"unknown upstream: {key} — try one of "
@@ -7701,6 +7818,13 @@ class ZimZillaApp(App):
             if creds is None:
                 return None, "no key — set one with /dashpacket-api-setup <key>"
             return dp_mod.usable_free_models(creds[0])
+        if kind == "sybil":
+            # Key-gated, like TryFlama's: the Models route answers 401 without a
+            # credential, so there is nothing to list before the key exists.
+            creds = sb_mod.load_credentials()
+            if creds is None:
+                return None, "no key — set one with /sybil-api-setup <key>"
+            return sb_mod.usable_free_models(creds[0])
         if kind == "deepai":
             # Key-gated, not public: the catalog answers 401 without a
             # credential, so the key is read from ZimZilla's own profile when
@@ -7748,6 +7872,7 @@ class ZimZillaApp(App):
                  "kenari": "KENARI",
                  "tryflama": "TRYFLAMA",
                  "dashpacket": "PACKET.AI TOKEN FACTORY",
+                 "sybil": "SYBIL",
                  "aihubmix": "AIHUBMIX", "beatapi": "BEATAPI",
                  "iteracompute": "ITERACOMPUTE",
                  "infronai": "INFRONAI",
@@ -12522,6 +12647,12 @@ class ZimZillaApp(App):
             ("/dashpacket-api-setup", "store your Packet.ai key",
              "dashpacket-api-setup"),
             ("/dashpacket-models", "the Packet.ai catalogue", "dashpacket-models"),
+            ("/zim-sybil", "switch upstream to Sybil (direct, free until January 1)",
+             "zim-sybil"),
+            ("/sybil-api-setup", "store your Sybil API key",
+             "sybil-api-setup"),
+            ("/sybil-models", "the live catalog — every model, free during the preview",
+             "sybil-models"),
             ("/aihubmix-api-setup", "store your AIHubMix API key",
              "aihubmix-api-setup"),
             ("/aihubmix-models", "the live free catalog — what is free and usable",

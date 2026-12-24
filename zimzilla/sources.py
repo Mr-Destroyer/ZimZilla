@@ -249,6 +249,15 @@ TRYFLAMA_DIRECT = DirectRoute(base_url="https://ai.tryflama.com/v1")
 #: ``/v1/chat/completions``. See :mod:`zimzilla.dashpacket`.
 DASHPACKET_DIRECT = DirectRoute(base_url="https://api.packet.ai/v1")
 
+#: Sybil's route, declared rather than read from a proxy config.
+#
+# ``api.hub.sybil.com/v1`` speaks Chat Completions itself, so — like Token
+# Juice, NVIDIA and TryFlama — there is no LiteLLM hop and nothing to start.
+# The alias map is empty on purpose: the catalog's ids are already the ids that
+# go on the wire (``Qwen/Qwen3-8B``, ``deepseek-ai/DeepSeek-V4.1-Flash-1017``),
+# so there is no proxy name to translate. See :mod:`zimzilla.sybil`.
+SYBIL_DIRECT = DirectRoute(base_url="https://api.hub.sybil.com/v1")
+
 
 #: wandb's route, declared rather than read from a proxy config.
 #:
@@ -378,7 +387,7 @@ DEEPAI_DIRECT = DirectRoute(
 #: where they go.
 DIRECT_ONLY: frozenset[str] = frozenset({"logfare", "tokenjuice", "nvidia", "wandb",
                                          "inferx", "inferbase", "flex", "gemini",
-                                         "deepai", "tryflama", "dashpacket"})
+                                         "deepai", "tryflama", "dashpacket", "sybil"})
 
 #: Declared routes for the direct-only sources, keyed like ``MODELS_BY_KEY``.
 DECLARED_ROUTES: dict[str, DirectRoute] = {
@@ -393,6 +402,7 @@ DECLARED_ROUTES: dict[str, DirectRoute] = {
     "deepai": DEEPAI_DIRECT,
     "tryflama": TRYFLAMA_DIRECT,
     "dashpacket": DASHPACKET_DIRECT,
+    "sybil": SYBIL_DIRECT,
 }
 
 
@@ -814,6 +824,129 @@ DASHPACKET_MODELS: tuple[str, ...] = (
     "minimaxai-minimax-m3-1-flash",
 )
 
+#: Sybil's declared fallback — the chat models measured present on 2026-12-07,
+#: catalog order preserved. The live fetch (see ``sybil.py``) replaces it as
+#: soon as the switch or a warm-up runs. Every entry here is free during the
+#: preview, so a cold cache offers nothing that will cost the operator.
+SYBIL_MODELS: tuple[str, ...] = (
+    "Qwen/Qwen3-8B",
+    "zai-org/GLM-5.3-Flash",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "MiniMaxAI/MiniMax-M3.1-Flash",
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16",
+    "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "deepseek-ai/DeepSeek-V4-Flash",
+    "Xiaomi/MiMo/MiMo-V2.6-Flash-RL",
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+    "Qwen/Qwen3.8-27B-FP8",
+    "google/gemma-4-26B-A4B-it",
+    "Qwen/Qwen3.6-35B-A3B-FP8",
+    "google/gemma-4-31B-it",
+    "mistralai/Mistral-Nemo-Instruct-2407",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "RecursiveSI/flint",
+    "nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8",
+    "CohereLabs/North-Mini-Code-1.0-fp8",
+    "Qwen/Qwen3.5-35B-A3B-FP8",
+    "Qwen/Qwen3.5-9B",
+    "mrfakename/GLM-5.3-Flash-abliterated",
+    "mrfakename/DeepSeek-V4.1-Flash-1017-abliterated",
+    "Qwen/Qwen3-30B-A3B-Instruct-2507-FP8",
+    "Qwen/Qwen3.5-27B-FP8",
+    "Qwen/Qwen3.6-27B",
+    "Qwen/Qwen3-32B-FP8",
+    "Qwen/Qwen3-Coder-Next-FP8",
+    "meta-models/Muse-Glimmer-30B",
+    "grafanalabs/o11y-1-flash-fp8",
+    "sybil/north-alpha-1",
+    "RecursiveSI/flint-v1.1",
+    "zai-org/GLM-4.7-Flash",
+    "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+    "openai/gpt-oss-safeguard-20b",
+    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+    "Qwen/Qwen3-Next-80B-A3B-Instruct-FP8",
+    "Qwen/Qwen3-14B",
+    "ibm-granite/granite-4.2-8b",
+    "Sao10K/L3-8B-Lunaris-v1",
+    "microsoft/phi-4",
+    "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+    "Qwen/Qwen2.5-Coder-32B-Instruct",
+    "HuggingFaceSwarms/SmolSwarm-9B",
+    "Nanbeige/Nanbeige4.3-3B",
+    "Qwen/Qwen3-Next-80B-A3B-Thinking-FP8",
+    "meta-models/Muse-Glimmer-1.5-30B",
+    "Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
+    "Qwen/Qwen3-VL-8B-Instruct",
+    "RadixArk/DaisyRose-27B",
+    "ByteDance-Seed/UI-TARS-1.5-7B",
+    "Qwen/Qwen3.5-4B",
+    "google/gemma-4-E4B-it",
+    "google/gemma-4-E2B-it",
+    "Qwen/Qwen3.5-2B",
+    "PaddlePaddle/PaddleOCR-VL-1.8",
+    "Qwen/Qwen3-VL-32B-Instruct-FP8",
+    "zai-org/GLM-4.6V-Flash",
+    "ServiceNow-AI/Apriel-Agent-26B-A4B-Preview",
+    "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16",
+    "Qwen/Qwen2.5-Coder-7B-Instruct",
+    "Qwen/Qwen3-VL-2B-Instruct",
+    "ibm-granite/granite-4.2-3b",
+    "dphn/Dolphin-Mistral-24B-Venice-Edition",
+    "dots-studio/dots.ocr",
+    "microsoft/Phi-4-mini-instruct",
+    "DavidAU/Qwen3.6-27B-Fable-Fusion-711-Uncensored-Heretic-NM-DAU-MTP",
+    "DavidAU/Qwen3.8-27B-TURBO-Fable-Cold-Fusion-735-882-Heretic-Uncensored-NM-DAU",
+    "Qwen/Qwen3-VL-4B-Instruct",
+    "huihui-ai/Huihui-Qwen3.8-27B-abliterated",
+    "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B",
+    "Qwen/Qwen2-VL-7B-Instruct",
+    "ibm-granite/granite-4.2-30b",
+    "ornith-ai/Ornith-1.5-9B",
+    "Qwen/Qwen2.5-7B-Instruct",
+    "ornith-ai/Ornith-1.5-35B-A3B",
+    "openbmb/MiniCPM5-2B",
+    "Qwen/Qwen3-30B-A3B",
+    "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B",
+    "PaddlePaddle/PaddleOCR-VL-1.6",
+    "Qwen/Qwen3-4B",
+    "Qwen/Qwen3-4B-Instruct-2507",
+    "Qwen/Qwen2.5-0.5B-Instruct",
+    "Qwen/Qwen2.5-Coder-14B-Instruct",
+    "huihui-ai/Huihui-Ornith-1.5-35B-A3B-abliterated",
+    "PaddlePaddle/PaddleOCR-VL",
+    "Qwen/QwQ-32B",
+    "XHToken/Spark-X2.6-4B",
+    "Qwen/Qwen3-0.6B",
+    "Xiaomi/MiMo/MiMo-V2.6-Distill-Qwen-9B",
+    "DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP",
+    "empero-ai/Qwen3.8-4B-Distill",
+    "allenai/DR-Tulu2-4B",
+    "openbmb/MiniCPM5-1B",
+    "zai-org/GLM-4.5-Air-FP8",
+    "google/gemma-4-12B-it",
+    "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-BF16",
+    "internlm/Sage-Evolve-35B",
+    "empero-ai/Qwen3.8-9B-Distill",
+    "Qwen/Qwen2.5-72B-Instruct",
+    "Qwen/Qwen2.5-VL-7B-Instruct",
+    "IFM/K2-Horizon-7B",
+    "Qwen/Qwen2.5-32B-Instruct",
+    "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+    "Qwen/Qwen2.5-3B-Instruct",
+    "ornith-ai/Ornith-1.0-9B",
+    "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+    "meta-llama/Llama-3.2-3B-Instruct",
+    "ibm-granite/granite-4.0-1b",
+    "google/gemma-3-12b-it",
+    "google/gemma-3-27b-it",
+    "Mempero-ai/Qwythos-9B-Claude-Mythos-5-1M",
+    "mistralai/Mistral-7B-Instruct-v0.2",
+    "meta-llama/Llama-3.1-8B-Instruct",
+    "third-intelligence/edama-petit-0.1-31b-a3b",
+)
+
 MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "logfare": LOGFARE_MODELS,
     "tokenjuice": TOKENJUICE_MODELS,
@@ -829,6 +962,7 @@ MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "deepai": DEEPAI_MODELS,
     "tryflama": TRYFLAMA_MODELS,
     "dashpacket": DASHPACKET_MODELS,
+    "sybil": SYBIL_MODELS,
 }
 
 
@@ -974,6 +1108,15 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
             # which is what `/model` must offer.
             from . import dashpacket as dp_mod
             cached = dp_mod.cached_ids()
+            return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
+        if key == "sybil":
+            # Same shape as TryFlama and Dashpacket: the catalogue is key-gated
+            # (401 with no credential), so the generic probe would warm nothing.
+            # The module's own cache is filled by the switch and by
+            # /sybil-models, and it is every chat id the endpoint serves —
+            # which is what `/model` must offer.
+            from . import sybil as sb_mod
+            cached = sb_mod.cached_ids()
             return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
         from . import openai_compat as oa_mod
         probed = oa_mod.cached_ids(DECLARED_ROUTES[key].base_url)
@@ -1123,6 +1266,9 @@ def catalog_models(key: str) -> list | None:
     if key == "dashpacket":
         from . import dashpacket as dp_mod
         return dp_mod.cached_models()
+    if key == "sybil":
+        from . import sybil as sb_mod
+        return sb_mod.cached_models()
     return None
 
 
@@ -1283,6 +1429,17 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
             return (0.0, 0.0)
         from . import dashpacket as dp_mod
         return dp_mod.price_for(model, cached)
+    if key == "sybil":
+        # Sybil is free during the preview — the catalog publishes no price at
+        # all, so a cold cache must not fall through to the estimate table and
+        # bill a free model at DEFAULT_PRICE. (0, 0) is the true answer warm or
+        # cold; a pinned model gets its published rate (zero) as soon as the
+        # catalogue is read.
+        cached = catalog_models(key)
+        if not cached:
+            return (0.0, 0.0)
+        from . import sybil as sb_mod
+        return sb_mod.price_for(model, cached)
     if key == "unrestricted":
         # NOT the NVIDIA case: this catalogue publishes real dollars per million
         # tokens, so a warm cache prices a model exactly and must be believed
@@ -1522,6 +1679,14 @@ def _profile_candidates(key: str) -> list[Path]:
         return [
             ZIMZILLA_HOME / "dashpacket" / "source",
         ]
+    if key == "sybil":
+        # No credential ships, and none could: a Sybil key is the operator's
+        # own. Until /sybil-api-setup writes this file the source is not
+        # discovered, which is what makes /zim-sybil name the setup command
+        # instead of failing at request time.
+        return [
+            ZIMZILLA_HOME / "sybil" / "source",
+        ]
     if key == "flex":
         # The one source whose profile is NOT a credential: the playground
         # authenticates nothing, so this file records the route and the model.
@@ -1658,6 +1823,12 @@ def discover() -> dict[str, Source]:
                         "deepseek-ai-deepseek-v4-1-flash-1017")
     if dashpacket:
         found["dashpacket"] = dashpacket
+    # And Sybil: direct-only, and its catalogue is key-gated, so without a
+    # profile there is nothing to list and the route is absent until
+    # /sybil-api-setup has run.
+    sybil = _build("sybil", "Sybil", 0, "Qwen/Qwen3-8B")
+    if sybil:
+        found["sybil"] = sybil
     return found
 
 
@@ -1702,7 +1873,7 @@ def switchable(exclude: str | None = None) -> list[str]:
                 "infronai",
                 "iteracompute", "antseed", "nvidia", "tokenjuice", "logfare",
                 "wandb", "inferx", "inferbase", "flex", "tryflama",
-                "dashpacket"):
+                "dashpacket", "sybil"):
         if key == exclude or key in UNDER_CONSTRUCTION:
             continue
         if key in found:
@@ -1786,6 +1957,7 @@ LAUNCH_ORDER: tuple[str, ...] = (
     "inferx",
     "inferbase",
     "dashpacket",
+    "sybil",
     "crownllm",
     "numes",
     "respan",
@@ -1971,6 +2143,7 @@ def _gateway_module_map() -> dict:
     from . import openrouter as or_mod
     from . import respan as rp_mod
     from . import tokenharbour as th_mod
+    from . import sybil as sb_mod
     from . import tryflama as tf_mod
     from . import unorouter as uno_mod
     from . import unrestricted as unr_mod
@@ -1982,7 +2155,8 @@ def _gateway_module_map() -> dict:
         "wandb": wb_mod, "inferx": ix_mod, "inferbase": ib_mod,
         "flex": flex_mod, "gemini": gm_mod, "unrestricted": unr_mod,
         "respan": rp_mod, "numes": nm_mod, "crownllm": cl_mod,
-        "kenari": kn_mod, "tryflama": tf_mod, "dashpacket": dp_mod,
+        "kenari": kn_mod, "sybil": sb_mod, "tryflama": tf_mod,
+        "dashpacket": dp_mod,
     }
 
 
@@ -2126,6 +2300,7 @@ def active_key(base_url: str) -> str | None:
     from . import respan as rp_mod
     from . import numes as nm_mod
     from . import crownllm as cl_mod
+    from . import sybil as sb_mod
     from . import kenari as kn_mod
     from . import deepcode as deepai_mod
     from . import tryflama as tf_mod
@@ -2218,6 +2393,11 @@ def active_key(base_url: str) -> str | None:
     # environment profile has no file for discover() to find.
     if dp_mod.is_dashpacket(base_url):
         return "dashpacket"
+    # And Sybil, reached directly and identified by host for the same reason:
+    # there is no port to match on, and a session launched from an environment
+    # profile has no file for discover() to find.
+    if sb_mod.is_sybil(base_url):
+        return "sybil"
     # Checked before the port match, and by port rather than by name: the buyer
     # hands out a plain http://localhost:8377 with no "antseed" in it, and the
     # regex below would otherwise find port 8377, miss it in source_for_port()

@@ -76,6 +76,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
 
     ("/zim-inferx", "switch upstream to InferX (direct, tenant key)"),
     ("/zim-inferbase", "switch upstream to Inferbase (direct, free price band)"),
+    ("/zim-sybil", "switch upstream to Sybil (direct, free until January 1)"),
     ("/zim-flex", "switch upstream to the Flex playground (direct, no key, chat only)"),
     ("/zim-gemini", "switch upstream to Google Gemini (direct, free AI Studio tier)"),
     ("/zim-antseed", "switch upstream to AntSeed (local buyer, free peers)"),
@@ -118,6 +119,8 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/inferx-models", "the live catalog — what this harness can drive"),
     ("/inferbase-api-setup", "store your Inferbase API key (api.inferbase.ai)"),
     ("/inferbase-models", "the live catalog — every model, priced, free band first"),
+    ("/sybil-api-setup", "store your Sybil API key (free until January 1)"),
+    ("/sybil-models", "the live catalog — every model, free during the preview"),
     ("/flex-models", "the playground's twelve models and its three hard limits"),
     ("/antseed-models", "list AntSeed's free models, with the peer to pin"),
     ("/ldxhub-api-setup", "store your LDXHub API key (document jobs)"),
