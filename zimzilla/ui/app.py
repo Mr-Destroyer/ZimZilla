@@ -73,6 +73,7 @@ from .. import shodan as shodan_mod
 from .. import sources as sources_mod
 from .. import team as team_mod
 from .. import tokenharbour as th_mod
+from .. import update as update_mod
 from .. import tools as tools_mod
 from .. import unrestricted as unr_mod
 from .. import usage as usage_mod
@@ -904,6 +905,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/usage [reset]", "all-time usage — models, sources, tokens, daily graph"),
         ("/memory [add|forget|clear]", "what ZimZilla remembers about you"),
         ("/todos", "the model's todo list — what it is working on and what is done"),
+        ("/update", "check the upstream and fast-forward onto new commits"),
     ]),
     ("upstreams", "UPSTREAMS", "where the tokens come from", [
         ("/zim-source", "show upstream sources and their status"),
@@ -3090,6 +3092,7 @@ class ZimZillaApp(App):
             "discord-rpc": lambda a: self._cmd_discord_rpc(a),
             "team": lambda a: self._cmd_team(a),
             "todos": lambda a: self._cmd_todos(a),
+            "update": lambda a: self._cmd_update(a),
             "see": lambda a: self._cmd_see(a),
             "osint": lambda a: self._cmd_osint(a),
             "osint-tree": lambda a: self._cmd_osint_tree(a),
@@ -4283,6 +4286,54 @@ class ZimZillaApp(App):
                 if item.get("note"):
                     t.append(f" — {item['note']}", style=p.dim)
                 t.append("\n")
+        self.query_one(ChatPane).write_block(t)
+
+    def _cmd_update(self, args=None) -> None:
+        """Check the upstream and fast-forward onto it if there are new commits.
+
+        Reports how many commits the harness is behind, lists them, and pulls
+        when the tree is clean and the history fast-forwards. A dirty tree or a
+        diverged branch is reported, never forced. After a successful pull the
+        harness restarts on the new code.
+        """
+        try:
+            result = update_mod.run(enabled=True)
+        except Exception as e:  # noqa: BLE001 - an update check must not kill the app
+            self._sys_line(f"update check failed: {e}", warn=True)
+            return
+
+        p = self.palette
+        t = Text()
+        t.append("  ⟩ UPDATE\n\n", style=f"bold {p.accent}")
+
+        if result.action == "none":
+            t.append("  up to date — no new commits on the remote\n", style=p.primary)
+        elif result.action == "error":
+            t.append(f"  update check skipped — {result.message}\n", style=p.amber)
+        elif result.action == "blocked":
+            t.append(f"  {result.behind} new commit(s) on the remote\n", style=p.primary)
+            for c in result.commits[:10]:
+                t.append(f"    {c}\n", style=p.dim)
+            t.append(f"  · {result.message}\n", style=p.amber)
+        elif result.action == "updated":
+            t.append(f"  {result.message}\n", style=f"bold {p.accent}")
+            for c in result.commits[:10]:
+                t.append(f"    {c}\n", style=p.dim)
+            if result.deps_changed:
+                t.append(f"  · requirements.txt changed — re-run ./setup.sh to refresh the venv\n",
+                         style=p.dim)
+            t.append("\n  restarting on the new code…\n", style=p.primary)
+            self.query_one(ChatPane).write_block(t)
+            # Re-exec so the new code is what runs from here on.
+            import os, sys
+            from . import __main__ as __main_mod
+            launcher = __main_mod._launcher_path()
+            raw_argv = list(sys.argv[1:])
+            if launcher is not None:
+                os.execv(launcher, [launcher, *raw_argv])
+            os.execv(sys.executable, [sys.executable, "-m", "zimzilla", *raw_argv])
+            return
+
         self.query_one(ChatPane).write_block(t)
 
     def _record_usage(self) -> None:
