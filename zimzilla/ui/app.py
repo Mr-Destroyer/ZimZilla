@@ -1167,12 +1167,16 @@ class ZimZillaApp(App):
         width: 100%;
         height: 1fr;
     }
+    #left-rails {
+        width: auto;
+        height: 1fr;
+    }
     /* Below ~100 cols the rails are hidden by on_resize and the layout is
        today's two-pane shell. The transcript is never the thing that shrinks. */
-    Screen.narrow LoopRail, Screen.narrow TelemetryRail { display: none; }
+    Screen.narrow LoopRail, Screen.narrow TodoRail, Screen.narrow TelemetryRail { display: none; }
     /* The focus toggle hides both rails and gives the whole row to the
        harness. The image/zim panes stay: they are content, not chrome. */
-    Screen.focus-mode LoopRail, Screen.focus-mode TelemetryRail { display: none; }
+    Screen.focus-mode LoopRail, Screen.focus-mode TodoRail, Screen.focus-mode TelemetryRail { display: none; }
     /* ZimPane stays up on a narrow terminal: the operator opened it on
        purpose, and close/minimize/resize are how they put it away. */
     #bottom-dock {
@@ -1438,8 +1442,9 @@ class ZimZillaApp(App):
         yield HeaderBar(self.palette, self.cfg.display_model, str(self.cfg.workdir),
                         self.cfg.unsafe, self.theme_name, mode=self.cfg.mode)
         with Horizontal(id="main"):
-            yield LoopRail(self.palette)
-            yield TodoRail(self.palette)
+            with Vertical(id="left-rails"):
+                yield LoopRail(self.palette)
+                yield TodoRail(self.palette)
             yield ChatPane(self.palette, rain=self.rain_on)
             yield ImagePane(self.palette)
             yield ZimPane(self.palette)
@@ -7932,6 +7937,7 @@ class ZimZillaApp(App):
         self.query_one(ChatPane).apply_palette(p)
         try:
             self.query_one(LoopRail).apply_palette(p)
+            self.query_one(TodoRail).apply_palette(p)
             self.query_one(TelemetryRail).apply_palette(p)
         except Exception:
             pass
