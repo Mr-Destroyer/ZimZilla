@@ -90,7 +90,7 @@ from .markdown import markdown_renderable
 from .boot import BootScreen
 from .complete import CompletionPopup, _iter_files
 from .palette_cmd import CommandPalette, PaletteEntry
-from .rails import LoopRail, TelemetryRail
+from .rails import LoopRail, TelemetryRail, TodoRail
 from .web import WaveWeb
 from .suiteui import SuiteScreen
 from .widgets import (ChatPane, HeaderBar, ImagePane, PromptInput,
@@ -903,6 +903,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/cost", "session token and cost breakdown"),
         ("/usage [reset]", "all-time usage — models, sources, tokens, daily graph"),
         ("/memory [add|forget|clear]", "what ZimZilla remembers about you"),
+        ("/todos", "the model's todo list — what it is working on and what is done"),
     ]),
     ("upstreams", "UPSTREAMS", "where the tokens come from", [
         ("/zim-source", "show upstream sources and their status"),
@@ -1436,6 +1437,7 @@ class ZimZillaApp(App):
                         self.cfg.unsafe, self.theme_name, mode=self.cfg.mode)
         with Horizontal(id="main"):
             yield LoopRail(self.palette)
+            yield TodoRail(self.palette)
             yield ChatPane(self.palette, rain=self.rain_on)
             yield ImagePane(self.palette)
             yield ZimPane(self.palette)
@@ -2347,6 +2349,13 @@ class ZimZillaApp(App):
                 tele.note_result(ev["name"], not ev["is_error"])
             if loop is not None:
                 loop.set_stage("observing")
+            # The model's todo list lives on the agent and is painted beside the
+            # turn/iter readout, so a long task never reads as "stopped with no
+            # progress". Refresh it whenever a todo tool lands.
+            if ev["name"] in ("todo_set", "todo_note", "todo_recall"):
+                todo_rail = self._todo_rail()
+                if todo_rail is not None:
+                    todo_rail.set_todos(self.agent.todos)
 
         elif etype == "blocked":
             chat.card_finish()
@@ -2795,6 +2804,12 @@ class ZimZillaApp(App):
         except Exception:
             return None
 
+    def _todo_rail(self) -> TodoRail | None:
+        try:
+            return self.query_one(TodoRail)
+        except Exception:
+            return None
+
     def _file_for(self, name: str, args: dict) -> str:
         """The path a tool acts on, for the file river. Empty when there is none."""
         if name in {"read_file", "write_file", "edit_file", "list_dir"}:
@@ -3074,6 +3089,7 @@ class ZimZillaApp(App):
             "voice": lambda a: self._cmd_voice(a),
             "discord-rpc": lambda a: self._cmd_discord_rpc(a),
             "team": lambda a: self._cmd_team(a),
+            "todos": lambda a: self._cmd_todos(a),
             "see": lambda a: self._cmd_see(a),
             "osint": lambda a: self._cmd_osint(a),
             "osint-tree": lambda a: self._cmd_osint_tree(a),
@@ -4247,6 +4263,26 @@ class ZimZillaApp(App):
             t.append(value + "\n", style=p.primary)
         t.append(f"  {'session total':<18}", style=p.dim)
         t.append(f"${a.session_cost:.4f}\n", style=f"bold {p.accent}")
+        self.query_one(ChatPane).write_block(t)
+
+    def _cmd_todos(self, args=None) -> None:
+        """Show the model's todo list — what it is working on and what is done."""
+        p = self.palette
+        a = self.agent
+        t = Text()
+        t.append("  TODOS\n\n", style=f"bold {p.accent}")
+        if not a.todos:
+            t.append("  (none)\n", style=p.dim)
+        else:
+            for item in a.todos:
+                mark = "✔" if item.get("status") == "done" else "○"
+                style = p.accent if item.get("status") == "done" else p.primary
+                t.append(f"  {mark} ", style=style)
+                t.append(f"[{item.get('id', '?')}] ", style=f"bold {p.dim}")
+                t.append(item.get("todo", ""), style=style)
+                if item.get("note"):
+                    t.append(f" — {item['note']}", style=p.dim)
+                t.append("\n")
         self.query_one(ChatPane).write_block(t)
 
     def _record_usage(self) -> None:

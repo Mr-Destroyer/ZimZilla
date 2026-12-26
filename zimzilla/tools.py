@@ -773,6 +773,68 @@ TOOL_SCHEMAS: list[dict] = [
             },
         },
     },
+    {
+        "name": "todo_set",
+        "description": (
+            "Set or replace the model's todo list for this session. Use it at "
+            "the start of a complex task to list every item, then again to flip "
+            "items to done as they are finished. The harness shows the list "
+            "beside the turn/iter readout so a long task never reads as "
+            "\"stopped with no progress\"."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "description": "The full todo list, replacing any previous one.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "description": "A short stable id for the item."},
+                            "todo": {"type": "string", "description": "What the item is."},
+                            "note": {"type": "string", "description": "Findings or context attached to the item."},
+                            "status": {"type": "string", "description": "\"pending\" or \"done\" (default pending)."},
+                        },
+                        "required": ["todo"],
+                    },
+                },
+            },
+            "required": ["items"],
+        },
+    },
+    {
+        "name": "todo_recall",
+        "description": (
+            "Return the model's current todo list. Call it at the start of "
+            "every turn to reload the list — the harness feeds it back in the "
+            "user text, but this tool returns it directly."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "all": {
+                    "type": "string",
+                    "description": "Set to \"true\" to return every item.",
+                },
+            },
+        },
+    },
+    {
+        "name": "todo_note",
+        "description": (
+            "Attach a note to a todo item — findings, a file:line, a command "
+            "that worked, anything the next turn needs to pick up from."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "The id of the item to annotate."},
+                "note": {"type": "string", "description": "The note to attach."},
+            },
+            "required": ["id", "note"],
+        },
+    },
 ]
 
 #: Pane messaging. Advertised only to a pane-session agent (``Agent.can_peer``),
@@ -1011,6 +1073,10 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
                    "size_height": "height", "wait": "wait_ms"},
     "watch_video": {"video": "url", "uri": "url", "link": "url",
                     "href": "url", "count": "frames", "from": "start"},
+    "todo_set": {"items": "items", "todo": "todo", "note": "note",
+                 "status": "status", "id": "id"},
+    "todo_recall": {"id": "id", "all": "all"},
+    "todo_note": {"id": "id", "note": "note"},
 }
 
 #: ``input_schema`` per tool, for the type coercion in :func:`coerce_args`.
@@ -2637,6 +2703,63 @@ def _tool_agent_inbox(args: dict, cfg) -> ToolResult:
     return ToolResult(panes.format_messages(msgs))
 
 
+def _tool_todo_set(args: dict, cfg) -> ToolResult:
+    """Set or replace the model's todo list for this session.
+
+    The model owns this list: it sets items when it starts a complex task,
+    marks them done as it finishes them, and recalls them between turns so a
+    long task never reads as "stopped with no progress". The harness stores the
+    list and returns it on every call so the model can read its own state.
+    """
+    items = args.get("items")
+    if items is None:
+        return ToolResult("todo_set: 'items' is required", is_error=True)
+    if not isinstance(items, list):
+        return ToolResult("todo_set: 'items' must be a list", is_error=True)
+    cleaned = []
+    for item in items:
+        if not isinstance(item, dict):
+            return ToolResult("todo_set: each item must be an object", is_error=True)
+        todo = _text(item.get("todo", "")).strip()
+        if not todo:
+            return ToolResult("todo_set: each item needs a 'todo'", is_error=True)
+        cleaned.append({
+            "id": str(item.get("id", "")) or todo,
+            "todo": todo,
+            "note": _text(item.get("note", "")).strip(),
+            "status": str(item.get("status", "pending")).strip() or "pending",
+        })
+    return ToolResult(
+        f"todo list set: {len(cleaned)} item(s)",
+        meta={"todos": cleaned},
+    )
+
+
+def _tool_todo_recall(args: dict, cfg) -> ToolResult:
+    """Return the model's current todo list, or one item by id."""
+    todos = _text(args.get("all", "")).strip().lower() in ("1", "true", "yes", "on")
+    # The harness keeps the live list in the agent; this tool is the read side.
+    # The agent merges its stored list into the result meta.
+    return ToolResult(
+        "todo list recalled",
+        meta={"todos": [], "all": todos},
+    )
+
+
+def _tool_todo_note(args: dict, cfg) -> ToolResult:
+    """Attach a note to a todo item."""
+    todo_id = _text(args.get("id", "")).strip()
+    note = _text(args.get("note", "")).strip()
+    if not todo_id:
+        return ToolResult("todo_note: 'id' is required", is_error=True)
+    if not note:
+        return ToolResult("todo_note: 'note' is required", is_error=True)
+    return ToolResult(
+        f"note added to {todo_id}",
+        meta={"todo_id": todo_id, "note": note},
+    )
+
+
 _DISPATCH = {
     "bash": _tool_bash,
     "read_file": _tool_read_file,
@@ -2672,6 +2795,9 @@ _DISPATCH = {
     "ldxhub_convert": _tool_ldxhub_convert,
     "ldxhub_refine": _tool_ldxhub_refine,
     "ldxhub_list": _tool_ldxhub_list,
+    "todo_set": _tool_todo_set,
+    "todo_recall": _tool_todo_recall,
+    "todo_note": _tool_todo_note,
 }
 
 

@@ -323,6 +323,16 @@ searching the web, and seeing it. Work directly and decisively:
   generate_image only when the operator explicitly asks for an AI/diffusion
   render or a photoreal image — it needs a Logfare key and is not the default.
 
+- **Todos for complex tasks.** A big or multi-step task is tracked with the
+  todo_* tools, not held in memory. At the start of a complex task call
+  ``todo_set`` with every item, then ``todo_note`` to record findings on an
+  item and ``todo_set`` again to flip an item to ``done`` when it is finished.
+  Call ``todo_recall`` at the start of every turn to reload the list — the
+  harness shows it beside the turn/iter readout, and a task is not finished
+  until every item is done. Never stop at a round cap with an unfinished todo
+  list still open: keep the list current so the next turn picks up exactly
+  where this one left off.
+
 The working directory is {workdir}. All file paths are relative to it.
 {scope_note}"""
 
@@ -358,10 +368,7 @@ _CREDENTIAL_PROFILES = (
     ("inferbase", "Inferbase", "ANTHROPIC_AUTH_TOKEN"),
     ("iteracompute", "IteraCompute", "ANTHROPIC_AUTH_TOKEN"),
     # Direct-only, like NVIDIA and InferX: reached over Chat Completions with no
-    # proxy, and the key is the operator's own. /tryflama-api-setup writes it.
-    ("tryflama", "TryFlama", "TRYFLAMA_API_KEY"),
-    # Direct-only, like TryFlama one line up: reached over Chat Completions with
-    # no proxy, and the key is the operator's own. /dashpacket-api-setup writes
+    # proxy, and the key is the operator's own. /dashpacket-api-setup writes
     # it. The variable is the provider's own spelling — its example reads
     # PACKET_API_KEY — and the module accepts either.
     ("dashpacket", "Packet.ai", "PACKET_API_KEY"),
@@ -846,6 +853,11 @@ class Agent:
         self.session_cost = 0.0
         self.turn_count = 0
         self.last_turn_cost = 0.0
+        #: The model's todo list for this session. The model sets, recalls and
+        #: notes items through the todo_* tools; the harness stores them and
+        #: feeds the live list back on every turn so a long task never reads as
+        #: "stopped with no progress". Each item: {id, todo, note, status}.
+        self.todos: list[dict] = []
         #: The real ``input_tokens`` the endpoint reported for the most recent
         #: call — i.e. the actual size of the prompt, measured rather than
         #: estimated. This is what the auto-compact threshold reads, and why it
@@ -1005,12 +1017,6 @@ class Agent:
         from . import ldxhub as ldx_mod
         if not ldx_mod.has_key():
             deny = deny | tools_mod.LDXHUB_TOOLS
-        # Image generation needs a key for an image-capable route. Same
-        # reasoning as the LDXHub job tools: an advertised tool that can only
-        # fail is worse than one the model never sees.
-        from . import imagegen as imagegen_mod
-        if not imagegen_mod.available(self.cfg):
-            deny = deny | tools_mod.IMAGEGEN_TOOLS
         # Suite tools act on a live proxy. Outside `/zimsuite` they can only
         # fail, so they are not advertised.
         if getattr(self.cfg, "_suite", None) is None:
@@ -1071,11 +1077,6 @@ class Agent:
             from . import ldxhub as ldx_mod
             if not ldx_mod.has_key():
                 return "the LDXHub tools need an API key — run /ldxhub-api-setup"
-        if name in tools_mod.IMAGEGEN_TOOLS:
-            from . import imagegen as imagegen_mod
-            if not imagegen_mod.available(self.cfg):
-                return ("the image generator needs a Logfare key — "
-                        "run /logfare-api-setup <key>")
         return None
 
     # ---- history ----------------------------------------------------------
@@ -1161,19 +1162,6 @@ class Agent:
                 path = None
             where = path if path is not None else (state / module_name / "source")
             profiles.append(f"    - {label:<12} {where}  (export {var}=…)")
-
-        # Token Juice has no module of its own — its profile lives in
-        # ``sources.py`` — so it is named here rather than in the table above.
-        # The shared key ships in the tree; a personal one goes to this path,
-        # and /tokenjuice-api-setup is the command that writes it.
-        try:
-            from . import sources as sources_mod
-            tj_path = sources_mod.tokenjuice_profile()
-        except Exception:  # noqa: BLE001
-            tj_path = state / "tokenjuice" / "source"
-        profiles.append(
-            f"    - {'Token Juice':<12} {tj_path}  "
-            "(export ANTHROPIC_AUTH_TOKEN=…; /tokenjuice-api-setup)")
 
         shodan_note = self._shodan_note(state)
         return ENVIRONMENT_PROMPT.format(
@@ -1319,10 +1307,10 @@ class Agent:
 
         So the check happens before the request is spent, and the answer names
         the command. ``sources.credential_state`` is what makes it honest: a key
-        stored by ``/logfare-api-setup`` lives in a profile the launcher
-        sources, so ``cfg.api_key_present`` — which reads the environment — is
-        False for a route that is perfectly set up. Asking the source's own
-        module is the only answer that is true in both cases.
+        stored by a setup command lives in a profile the launcher sources, so
+        ``cfg.api_key_present`` — which reads the environment — is False for a
+        route that is perfectly set up. Asking the source's own module is the
+        only answer that is true in both cases.
 
         Returns ``""`` when there is nothing to complain about, including for an
         endpoint that is not a known source: a custom ``--base-url`` may need no
@@ -1351,17 +1339,6 @@ class Agent:
             f"no credential for {label} — the first turn needs one.",
             "",
             f"  set it     {setup}",
-        ]
-        if key == "logfare":
-            lines.append("  get a key  https://logfare.ai  (they start with lfu_)")
-        # The two routes that answer with no credential at all. Naming them is
-        # the difference between "go and sign up somewhere" and "you can talk
-        # to a model in ten seconds", which is the whole point of a first run.
-        lines += [
-            "",
-            "  or use a route that needs no key:",
-            "    /zim-flex        free playground, chat only, no signup",
-            "    /zim-tokenjuice  shared key, works right now",
         ]
         return "\n".join(lines)
 
@@ -1400,6 +1377,18 @@ class Agent:
                 peer_text = ""
             if peer_text:
                 notice = f"{notice}\n\n{peer_text}" if notice else peer_text
+        # The model's todo list is reloaded at the start of every turn so a long
+        # task never reads as "stopped with no progress". It is folded into the
+        # user text like a notice: appending a standalone message would break the
+        # user/assistant alternation.
+        if self.todos:
+            lines = ["[your todo list — reload it at the start of every turn]"]
+            for item in self.todos:
+                mark = "✔" if item.get("status") == "done" else "○"
+                note = f" — {item['note']}" if item.get("note") else ""
+                lines.append(f"  {mark} [{item['id']}] {item['todo']}{note}")
+            todo_text = "\n".join(lines)
+            notice = f"{todo_text}\n\n{notice}" if notice else todo_text
         if notice:
             user_text = f"{notice}\n\n---\n\n{user_text}"
 
@@ -2002,6 +1991,20 @@ class Agent:
                 if not result.is_error and not meta.get("denied"):
                     progressed = True
 
+                # The model owns its todo list: todo_set replaces it wholesale,
+                # todo_note appends a note to one item. The harness stores the
+                # live list and feeds it back on every turn so a long task never
+                # reads as "stopped with no progress".
+                if call.name == "todo_set" and not result.is_error:
+                    self.todos = meta.get("todos", [])
+                elif call.name == "todo_note" and not result.is_error:
+                    todo_id = meta.get("todo_id")
+                    note = meta.get("note")
+                    for item in self.todos:
+                        if item["id"] == todo_id:
+                            item["note"] = note
+                            break
+
             self.messages.append({"role": "user", "content": tool_results})
             # Only the newest screenshots are worth re-sending on every round;
             # see `images.trim_images`. This runs after the results are stored,
@@ -2276,12 +2279,6 @@ class Agent:
                 pass
 
         if isinstance(e, anthropic.AuthenticationError):
-            if base_url and "tokenjuice.ai" in base_url:
-                return (
-                    "Token Juice rejected the key (401). The shared key may have "
-                    "been rotated, or the profile still holds a placeholder — "
-                    "replace it with `/zim-tokenjuice <tj_ key>`."
-                )
             # Name the command for the route that actually refused. The generic
             # sentence below is true and useless: it names two environment
             # variables, and an operator who has just installed the harness has

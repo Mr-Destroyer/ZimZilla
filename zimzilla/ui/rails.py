@@ -299,6 +299,68 @@ class LoopRail(RailResizeMixin, Static):
         self.render_rail()
 
 
+class TodoRail(RailResizeMixin, Static):
+    """The model's todo list, beside the loop rail's turn/iter readout.
+
+    The model sets, recalls and notes items through the todo_* tools; the
+    harness stores them on the agent and this rail paints them so a long task
+    never reads as "stopped with no progress". Each item shows its id, the
+    task, and any note the model attached — done items are ticked.
+    """
+
+    RESIZE_EDGE = "right"
+    MIN_WIDTH = 14
+    MAX_WIDTH = 60
+    DEFAULT_WIDTH = 26
+
+    DEFAULT_CSS = """
+    TodoRail {
+        width: 26;
+        height: 100%;
+        padding: 0 1;
+        border-right: heavy $secondary;
+    }
+    TodoRail.-resizing {
+        border-right: heavy $accent;
+    }
+    """
+
+    def __init__(self, palette: Palette, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.palette = palette
+        self.todos: list[dict] = []
+        self._init_resize()
+
+    def set_todos(self, todos: list[dict]) -> None:
+        self.todos = list(todos or [])
+        self.render_todos()
+
+    def render_todos(self) -> None:
+        p = self.palette
+        t = Text()
+        t.append("TODOS\n\n", style=f"bold {p.accent}")
+        if not self.todos:
+            t.append("(none)\n", style=p.dim)
+        else:
+            for item in self.todos:
+                mark = "✔" if item.get("status") == "done" else "○"
+                style = p.accent if item.get("status") == "done" else p.primary
+                t.append(f" {mark} ", style=style)
+                t.append(f"[{item.get('id', '?')}] ", style=f"bold {p.dim}")
+                t.append(item.get("todo", ""), style=style)
+                if item.get("note"):
+                    t.append(f" — {item['note']}", style=p.dim)
+                t.append("\n")
+        self.update(t)
+
+    def apply_palette(self, palette: Palette) -> None:
+        self.palette = palette
+        self.render_todos()
+
+    def on_mount(self) -> None:
+        self.render_todos()
+
+
 def _glyph_for(stage: str) -> str:
     return {"thinking": "▪", "calling": "▸", "observing": "▪",
             "hacking": "◈", "idle": "·"}.get(stage, "·")
