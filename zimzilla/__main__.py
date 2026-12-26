@@ -25,6 +25,7 @@ from . import kenari as kn_mod
 from . import nvidia as nv_mod
 from . import tryflama as tf_mod
 from . import dashpacket as dp_mod
+from . import nousai as ns_mod
 from . import numes as nm_mod
 from . import respan as rp_mod
 from . import unrestricted as unr_mod
@@ -337,6 +338,7 @@ def main(argv: list[str] | None = None) -> int:
                        ("crownllm", cl_mod), ("kenari", kn_mod),
                        ("tryflama", tf_mod),
                        ("dashpacket", dp_mod),
+                       ("nousai", ns_mod),
                        ("antseed", as_mod),
                        ("aihubmix", ah_mod), ("beatapi", bp_mod),
                        ("moonmath", mm_mod), ("coarena", co_mod),

@@ -258,6 +258,14 @@ DASHPACKET_DIRECT = DirectRoute(base_url="https://api.packet.ai/v1")
 # so there is no proxy name to translate. See :mod:`zimzilla.sybil`.
 SYBIL_DIRECT = DirectRoute(base_url="https://api.hub.sybil.com/v1")
 
+#: Nousai's route, declared rather than read from a proxy config.
+#:
+#: ``nousai.site/api/v1`` speaks Chat Completions itself, so — like Sybil and
+#: NVIDIA — there is no LiteLLM hop and nothing to start. The alias map is
+#: empty on purpose: the catalog's ids are already the ids that go on the
+#: wire. See :mod:`zimzilla.nousai`.
+NOUSAI_DIRECT = DirectRoute(base_url="https://nousai.site/api/v1")
+
 
 #: wandb's route, declared rather than read from a proxy config.
 #:
@@ -387,7 +395,8 @@ DEEPAI_DIRECT = DirectRoute(
 #: where they go.
 DIRECT_ONLY: frozenset[str] = frozenset({"logfare", "tokenjuice", "nvidia", "wandb",
                                          "inferx", "inferbase", "flex", "gemini",
-                                         "deepai", "tryflama", "dashpacket", "sybil"})
+                                         "deepai", "tryflama", "dashpacket", "sybil",
+                                         "nousai"})
 
 #: Declared routes for the direct-only sources, keyed like ``MODELS_BY_KEY``.
 DECLARED_ROUTES: dict[str, DirectRoute] = {
@@ -403,6 +412,7 @@ DECLARED_ROUTES: dict[str, DirectRoute] = {
     "tryflama": TRYFLAMA_DIRECT,
     "dashpacket": DASHPACKET_DIRECT,
     "sybil": SYBIL_DIRECT,
+    "nousai": NOUSAI_DIRECT,
 }
 
 
@@ -947,6 +957,16 @@ SYBIL_MODELS: tuple[str, ...] = (
     "third-intelligence/edama-petit-0.1-31b-a3b",
 )
 
+#: Nousai's declared fallback — the chat models measured present on 2026-12-26,
+#: catalog order preserved. The live fetch (see ``nousai.py``) replaces it as
+#: soon as the switch or a warm-up runs. Every entry here ends in ``-free``, so
+#: a cold cache offers nothing that will cost the operator.
+NOUSAI_MODELS: tuple[str, ...] = (
+    "nous/deepseek-v4.1-flash-free",
+    "nous/deepseek-v4.1-flash-1214-free",
+    "nous/deepseek-v4.1-flash-1214-uncensored-free",
+)
+
 MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "logfare": LOGFARE_MODELS,
     "tokenjuice": TOKENJUICE_MODELS,
@@ -963,6 +983,7 @@ MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "tryflama": TRYFLAMA_MODELS,
     "dashpacket": DASHPACKET_MODELS,
     "sybil": SYBIL_MODELS,
+    "nousai": NOUSAI_MODELS,
 }
 
 
@@ -1118,6 +1139,15 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
             from . import sybil as sb_mod
             cached = sb_mod.cached_ids()
             return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
+        if key == "nousai":
+            # Same shape again: the catalogue is key-gated (401 without a
+            # credential), so the generic probe would warm nothing. The module's
+            # own cache is filled by the switch and by /nousai-models, and it is
+            # every chat id the endpoint serves — which is what `/model` must
+            # offer.
+            from . import nousai as ns_mod
+            cached = ns_mod.cached_ids()
+            return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
         from . import openai_compat as oa_mod
         probed = oa_mod.cached_ids(DECLARED_ROUTES[key].base_url)
         return tuple(probed) if probed else (MODELS_BY_KEY.get(key) or None)
@@ -1269,6 +1299,9 @@ def catalog_models(key: str) -> list | None:
     if key == "sybil":
         from . import sybil as sb_mod
         return sb_mod.cached_models()
+    if key == "nousai":
+        from . import nousai as ns_mod
+        return ns_mod.cached_models()
     return None
 
 
@@ -1440,6 +1473,17 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
             return (0.0, 0.0)
         from . import sybil as sb_mod
         return sb_mod.price_for(model, cached)
+    if key == "nousai":
+        # Nousai's free models are the only ones offered — the catalog publishes
+        # no price at all, so a cold cache must not fall through to the estimate
+        # table and bill a free model at DEFAULT_PRICE. (0, 0) is the true
+        # answer warm or cold; a pinned model gets its published rate (zero) as
+        # soon as the catalogue is read.
+        cached = catalog_models(key)
+        if not cached:
+            return (0.0, 0.0)
+        from . import nousai as ns_mod
+        return ns_mod.price_for(model, cached)
     if key == "unrestricted":
         # NOT the NVIDIA case: this catalogue publishes real dollars per million
         # tokens, so a warm cache prices a model exactly and must be believed
@@ -1687,6 +1731,14 @@ def _profile_candidates(key: str) -> list[Path]:
         return [
             ZIMZILLA_HOME / "sybil" / "source",
         ]
+    if key == "nousai":
+        # No credential ships, and none could: a Nousai key is the operator's
+        # own. Until /nousai-api-setup writes this file the source is not
+        # discovered, which is what makes /zim-nousai name the setup command
+        # instead of failing at request time.
+        return [
+            ZIMZILLA_HOME / "nousai" / "source",
+        ]
     if key == "flex":
         # The one source whose profile is NOT a credential: the playground
         # authenticates nothing, so this file records the route and the model.
@@ -1829,6 +1881,12 @@ def discover() -> dict[str, Source]:
     sybil = _build("sybil", "Sybil", 0, "Qwen/Qwen3-8B")
     if sybil:
         found["sybil"] = sybil
+    # And Nousai: direct-only, and its catalogue is key-gated, so without a
+    # profile there is nothing to list and the route is absent until
+    # /nousai-api-setup has run.
+    nousai = _build("nousai", "Nousai", 0, "nous/deepseek-v4.1-flash-free")
+    if nousai:
+        found["nousai"] = nousai
     return found
 
 
@@ -1958,6 +2016,7 @@ LAUNCH_ORDER: tuple[str, ...] = (
     "inferbase",
     "dashpacket",
     "sybil",
+    "nousai",
     "crownllm",
     "numes",
     "respan",
@@ -2114,9 +2173,10 @@ def _credential_module(key: str):
     from . import iteracompute as ic_mod
     from . import logfare as lf_mod
     from . import nvidia as nv_mod
+    from . import nousai as ns_mod
     return {
         "logfare": lf_mod, "nvidia": nv_mod, "deepai": deepai_mod,
-        "iteracompute": ic_mod, "infronai": inf_mod,
+        "iteracompute": ic_mod, "infronai": inf_mod, "nousai": ns_mod,
         **_gateway_module_map(),
     }.get(key)
 
@@ -2140,6 +2200,7 @@ def _gateway_module_map() -> dict:
     from . import kenari as kn_mod
     from . import moonmath as mm_mod
     from . import numes as nm_mod
+    from . import nousai as ns_mod
     from . import openrouter as or_mod
     from . import respan as rp_mod
     from . import tokenharbour as th_mod
@@ -2156,7 +2217,7 @@ def _gateway_module_map() -> dict:
         "flex": flex_mod, "gemini": gm_mod, "unrestricted": unr_mod,
         "respan": rp_mod, "numes": nm_mod, "crownllm": cl_mod,
         "kenari": kn_mod, "sybil": sb_mod, "tryflama": tf_mod,
-        "dashpacket": dp_mod,
+        "dashpacket": dp_mod, "nousai": ns_mod,
     }
 
 
@@ -2301,6 +2362,7 @@ def active_key(base_url: str) -> str | None:
     from . import numes as nm_mod
     from . import crownllm as cl_mod
     from . import sybil as sb_mod
+    from . import nousai as ns_mod
     from . import kenari as kn_mod
     from . import deepcode as deepai_mod
     from . import tryflama as tf_mod
@@ -2398,6 +2460,11 @@ def active_key(base_url: str) -> str | None:
     # profile has no file for discover() to find.
     if sb_mod.is_sybil(base_url):
         return "sybil"
+    # And Nousai, reached directly and identified by host for the same reason:
+    # there is no port to match on, and a session launched from an environment
+    # profile has no file for discover() to find.
+    if ns_mod.is_nousai(base_url):
+        return "nousai"
     # Checked before the port match, and by port rather than by name: the buyer
     # hands out a plain http://localhost:8377 with no "antseed" in it, and the
     # regex below would otherwise find port 8377, miss it in source_for_port()

@@ -77,6 +77,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/zim-inferx", "switch upstream to InferX (direct, tenant key)"),
     ("/zim-inferbase", "switch upstream to Inferbase (direct, free price band)"),
     ("/zim-sybil", "switch upstream to Sybil (direct, free until January 1)"),
+    ("/zim-nousai", "switch upstream to Nousai (direct, free models)"),
     ("/zim-flex", "switch upstream to the Flex playground (direct, no key, chat only)"),
     ("/zim-gemini", "switch upstream to Google Gemini (direct, free AI Studio tier)"),
     ("/zim-antseed", "switch upstream to AntSeed (local buyer, free peers)"),
@@ -121,6 +122,8 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/inferbase-models", "the live catalog — every model, priced, free band first"),
     ("/sybil-api-setup", "store your Sybil API key (free until January 1)"),
     ("/sybil-models", "the live catalog — every model, free during the preview"),
+    ("/nousai-api-setup", "store your Nousai API key (nous-sk-)"),
+    ("/nousai-models", "the live catalog — free models, Discord check-in"),
     ("/flex-models", "the playground's twelve models and its three hard limits"),
     ("/antseed-models", "list AntSeed's free models, with the peer to pin"),
     ("/ldxhub-api-setup", "store your LDXHub API key (document jobs)"),
@@ -445,7 +448,7 @@ class CompletionPopup(VerticalScroll):
                                "beatapi", "coarena", "iteracompute",
                                "infronai", "nvidia",
                                "moonmath", "wandb", "inferx", "inferbase",
-                               "flex", "tryflama", "dashpacket"],
+                               "flex", "tryflama", "dashpacket", "nousai"],
                 }.get(parts[0].lower(), [])
                 if parts[0].lower() == "model":
                     # Offer whatever the active upstream actually serves, so

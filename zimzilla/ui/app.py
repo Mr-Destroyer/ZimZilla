@@ -60,6 +60,7 @@ from .. import logfare as lf_mod
 from .. import mcp as mcp_mod
 from .. import memory as memory_mod
 from .. import moonmath as mm_mod
+from .. import nousai as ns_mod
 from .. import numes as nm_mod
 from .. import nvidia as nv_mod
 from .. import opencode as oc_mod
@@ -927,6 +928,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/zim-iteracompute [proxy]", "switch upstream to IteraCompute (direct; `proxy` → :4002)"),
         ("/zim-infronai [proxy]", "switch upstream to InfronAI (direct; `proxy` to go via :4003)"),
         ("/zim-nvidia", "switch upstream to NVIDIA NIM (direct, free dev tier)"),
+        ("/zim-nousai", "switch upstream to Nousai (direct, free models)"),
         ("/zim-wandb", "switch upstream to wandb.ai inference (direct, free)"),
         ("/zim-deepseek", "talk DeepSeek on wandb.ai inference — operator key"),
         ("/zim-zimthegoat [model]", "switch upstream to DeepAI Code's free models (direct, unmetered)"),
@@ -985,6 +987,8 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/inferbase-models", "the live catalog — every model, priced, free band first"),
         ("/sybil-api-setup [key]", "store your Sybil API key (free until January 1)"),
         ("/sybil-models", "the live catalog — every model, free during the preview"),
+        ("/nousai-api-setup [key]", "store your Nousai API key (nous-sk-)"),
+        ("/nousai-models", "the live catalog — free models, Discord check-in"),
         ("/flex-models", "the playground's twelve models and its three hard limits"),
         ("/gemini-api-setup [key]", "store your Google AI Studio key (free tier)"),
         ("/gemini-models", "the live catalog — what the free tier can actually call"),
@@ -2988,6 +2992,7 @@ class ZimZillaApp(App):
         # read, and a client rebuild. None of them starts a turn.
         "dashpacket-api-setup", "dashpacket-models", "zim-dashpacket",
         "sybil-api-setup", "sybil-models", "zim-sybil",
+        "nousai-api-setup", "nousai-models", "zim-nousai",
         "aihubmix-api-setup", "aihubmix-models", "zim-aihubmix",
         "beatapi-api-setup", "beatapi-models", "zim-beatapi",
         "coarena-api-setup", "coarena-models", "zim-coarena",
@@ -3181,6 +3186,9 @@ class ZimZillaApp(App):
             "zim-sybil": lambda a: self._cmd_zim_source("sybil", a),
             "sybil-api-setup": lambda a: self._cmd_gateway_key("sybil", a),
             "sybil-models": lambda a: self._cmd_models(["sybil"]),
+            "zim-nousai": lambda a: self._cmd_zim_source("nousai", a),
+            "nousai-api-setup": lambda a: self._cmd_gateway_key("nousai", a),
+            "nousai-models": lambda a: self._cmd_models(["nousai"]),
             "zim-aihubmix": lambda a: self._cmd_zim_gateway("aihubmix"),
             "aihubmix-api-setup": lambda a: self._cmd_gateway_key("aihubmix", a),
             "aihubmix-models": lambda a: self._cmd_models(["aihubmix"]),
@@ -3511,6 +3519,8 @@ class ZimZillaApp(App):
         # "free (preview)" instead of billing at the estimate table.
         sb_catalog = (sb_mod.cached_models()
                       if active == "sybil" else None)
+        ns_catalog = (ns_mod.cached_models()
+                      if active == "nousai" else None)
         # AIHubMix's is fetched too. Read once here for the same reason as the
         # others: the fetch is the slow part and this is a render.
         ah_catalog = (ah_mod.cached_models()
@@ -3779,6 +3789,12 @@ class ZimZillaApp(App):
                     " — /sybil-models lists every chat model the key can reach, "
                     "all free during the preview\n",
                     style=p.dim)
+            elif active == "nousai":
+                t.append(
+                    f"  catalog {_catalog_clause(ns_mod.catalog_age(), ns_mod.CACHE_TTL)}"
+                    " — /nousai-models lists the free chat models; a Discord "
+                    "check-in unlocks them for 6 hours\n",
+                    style=p.dim)
             self.query_one(ChatPane).write_block(t)
             return
         name = args[0]
@@ -3822,7 +3838,7 @@ class ZimZillaApp(App):
                       "logfare", "aihubmix", "beatapi", "unrestricted",
                       "respan", "moonmath", "coarena", "iteracompute",
                       "infronai", "nvidia", "inferx", "inferbase", "deepai",
-                      "tryflama", "dashpacket", "sybil") and (
+                      "tryflama", "dashpacket", "sybil", "nousai") and (
                 models is None or check_name not in models):
             fetched = None
             if active == "tokenharbour":
@@ -3929,6 +3945,17 @@ class ZimZillaApp(App):
                     fetched = [m for m in (got or []) if m.chat] or None
                 else:
                     fetched = list(sb_catalog)
+            elif active == "nousai":
+                # Nousai's catalog is key-gated — the credential is what makes
+                # this list exist — and only the free chat ids are offered.
+                # Fetched when the cache is cold or expired so a live model is
+                # not refused against a stale list.
+                if ns_catalog is None:
+                    creds = ns_mod.load_credentials()
+                    got, _ = ns_mod.fetch_models(creds[0] if creds else "")
+                    fetched = [m.id for m in (got or []) if m.chat] or None
+                else:
+                    fetched = [m.id for m in ns_catalog if m.chat] or None
             elif active == "aihubmix":
                 # Keyless like OpenRouter's and UnoRouter's: /api/v1/models
                 # answers with no credential. Fetched rather than read from the
@@ -4060,6 +4087,8 @@ class ZimZillaApp(App):
                     dp_catalog = fetched
                 elif active == "sybil":
                     sb_catalog = fetched
+                elif active == "nousai":
+                    ns_catalog = fetched
                 elif active == "aihubmix":
                     ah_catalog = fetched
                 elif active == "beatapi":
@@ -4262,6 +4291,15 @@ class ZimZillaApp(App):
             found = sb_mod.model_for(name, sb_catalog)
             if found is not None:
                 return "free (preview)"
+            return "unpriced"
+        if ns_mod.is_nousai(self.cfg.base_url):
+            # Nousai's free models are the only ones offered — the catalog
+            # publishes no price at all, so the estimate table would bill a free
+            # model at DEFAULT_PRICE. A catalogue entry reads "free"; an id the
+            # catalogue does not know reads "unpriced" rather than a guess.
+            found = ns_mod.model_for(name, ns_catalog)
+            if found is not None:
+                return "free"
             return "unpriced"
         if ix_mod.is_inferx(self.cfg.base_url):
             # Same reasoning as the NVIDIA branch above: the call is covered by
@@ -5092,6 +5130,7 @@ class ZimZillaApp(App):
                 ("tryflama", tf_mod, "TryFlama", "/tryflama-api-setup"),
                 ("dashpacket", dp_mod, "Packet.ai", "/dashpacket-api-setup"),
                 ("sybil", sb_mod, "Sybil", "/sybil-api-setup"),
+                ("nousai", ns_mod, "Nousai", "/nousai-api-setup"),
                 ("aihubmix", ah_mod, "AIHubMix", "/aihubmix-api-setup"),
                 ("beatapi", bp_mod, "BeatAPI", "/beatapi-api-setup"),
                 ("iteracompute", ic_mod, "IteraCompute",
@@ -5122,7 +5161,8 @@ class ZimZillaApp(App):
                     t.append(f":{_mod.PROXY_PORT}  {_label:<12} ",
                              style=p.primary)
                 elif _kind in ("nvidia", "inferx", "inferbase", "flex",
-                               "gemini", "tryflama", "dashpacket", "sybil"):
+                               "gemini", "tryflama", "dashpacket", "sybil",
+                               "nousai"):
                     # Neither hosted-by-us nor proxied: the upstream is reached
                     # directly, so the row says so the way Token Juice's does.
                     # There is no port, and "proxy down" would be a lie.
@@ -5181,7 +5221,7 @@ class ZimZillaApp(App):
                      "                 /zim-inferx,  /zim-inferbase,\n"
                      "                 /zim-flex,  /zim-gemini,\n"
                      "                 /zim-tryflama,  /zim-dashpacket,\n"
-                     "                 /zim-sybil,\n"
+                     "                 /zim-sybil,  /zim-nousai,\n"
                      "                 or  /zim-antseed\n",
                      style=p.dim)
             # Any route that is present but parked is named once here, so the
@@ -5275,6 +5315,15 @@ class ZimZillaApp(App):
                 self._sys_line(
                     "Sybil is not set up on this machine — set your key with "
                     "/sybil-api-setup <key> (from sybil.com)",
+                    warn=True)
+                return
+            if key == "nousai":
+                # Same shape again: the catalogue is key-gated (401 without a
+                # credential), so there is no model list until /nousai-api-setup
+                # writes a profile.
+                self._sys_line(
+                    "Nousai is not set up on this machine — set your key with "
+                    "/nousai-api-setup <nous-sk- key> (from nousai.site)",
                     warn=True)
                 return
             if key == "flex":
@@ -5821,6 +5870,18 @@ class ZimZillaApp(App):
                 ok = True
                 detail = f"{len(models)} models"
                 ids = [m.id for m in models if m.chat]
+        elif src.key == "nousai":
+            # Same shape as Sybil: the Models route is key-gated (401 without a
+            # credential), so the probe *is* the key check. Read through the
+            # module so the switch warms the same cache `/model` and
+            # `/nousai-models` read — one round-trip does both jobs.
+            models, err = ns_mod.fetch_models(token or "")
+            if models is None:
+                ok, detail, ids = False, err, []
+            else:
+                ok = True
+                detail = f"{len(models)} models"
+                ids = [m.id for m in models if m.chat]
         elif src.key == "flex":
             # Neither of the two cases above, because there is no credential to
             # check and no Models route to probe: the playground authenticates
@@ -5845,7 +5906,8 @@ class ZimZillaApp(App):
                "nvidia": nv_mod, "wandb": wb_mod, "inferx": ix_mod,
                "inferbase": ib_mod, "flex": flex_mod,
                "gemini": gm_mod, "tryflama": tf_mod,
-               "dashpacket": dp_mod, "sybil": sb_mod}.get(src.key)
+               "dashpacket": dp_mod, "sybil": sb_mod,
+               "nousai": ns_mod}.get(src.key)
         if mod is not None:
             try:
                 fresh = mod.default_free_model()
@@ -6448,6 +6510,12 @@ class ZimZillaApp(App):
         # against a mode-600 profile.
         if kind == "sybil":
             return sb_mod, "Sybil"
+        # Direct-only and key-owned, like Sybil one line up: `/zim-nousai` goes
+        # through `_cmd_zim_source`, and this is what lets
+        # `/nousai-api-setup` share the key-handling code — the same read/write
+        # against a mode-600 profile.
+        if kind == "nousai":
+            return ns_mod, "Nousai"
         if kind == "wandb":
             return wb_mod, "wandb.ai inference"
         # Direct-only and key-owned, like wandb one line up: `/zim-inferx` goes
@@ -6985,6 +7053,17 @@ class ZimZillaApp(App):
                 t.append("  note:        ", style=p.dim)
                 t.append(
                     "the catalog is key-gated — /sybil-models needs the key "
+                    "before it can list anything.\n", style=p.dim,
+                )
+            if kind == "nousai":
+                t.append("  get a key at  ", style=p.dim)
+                t.append("https://nousai.site — API keys\n", style=p.primary)
+                t.append("  keys start    ", style=p.dim)
+                t.append(f"{mod.KEY_PREFIX}  · free models need a Discord "
+                         "check-in every 6 hours\n", style=p.dim)
+                t.append("  note:        ", style=p.dim)
+                t.append(
+                    "the catalog is key-gated — /nousai-models needs the key "
                     "before it can list anything.\n", style=p.dim,
                 )
             t.append(f"  stored in     {mod.PROFILE}\n", style=p.dim)
@@ -7825,6 +7904,13 @@ class ZimZillaApp(App):
             if creds is None:
                 return None, "no key — set one with /sybil-api-setup <key>"
             return sb_mod.usable_free_models(creds[0])
+        if kind == "nousai":
+            # Key-gated, like Sybil's: the Models route answers 401 without a
+            # credential, so there is nothing to list before the key exists.
+            creds = ns_mod.load_credentials()
+            if creds is None:
+                return None, "no key — set one with /nousai-api-setup <key>"
+            return ns_mod.usable_free_models(creds[0])
         if kind == "deepai":
             # Key-gated, not public: the catalog answers 401 without a
             # credential, so the key is read from ZimZilla's own profile when
@@ -12653,6 +12739,12 @@ class ZimZillaApp(App):
              "sybil-api-setup"),
             ("/sybil-models", "the live catalog — every model, free during the preview",
              "sybil-models"),
+            ("/zim-nousai", "switch upstream to Nousai (direct, free models)",
+             "zim-nousai"),
+            ("/nousai-api-setup", "store your Nousai API key",
+             "nousai-api-setup"),
+            ("/nousai-models", "the live catalog — free models, Discord check-in",
+             "nousai-models"),
             ("/aihubmix-api-setup", "store your AIHubMix API key",
              "aihubmix-api-setup"),
             ("/aihubmix-models", "the live free catalog — what is free and usable",

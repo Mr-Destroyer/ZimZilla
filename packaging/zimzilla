@@ -103,9 +103,9 @@ fi
 # import Python, and the two are kept in step by tests/test_launch_source.py.
 if [[ -z "$_current_source" ]]; then
   for _candidate in nvidia tryflama deepai kenari gemini wandb inferx inferbase \
-                    dashpacket crownllm numes respan unorouter unrestricted \
-                    aihubmix beatapi coarena moonmath openrouter tokenharbour \
-                    iteracompute infronai tokenjuice logfare; do
+                    dashpacket sybil nousai crownllm numes respan unorouter \
+                    unrestricted aihubmix beatapi coarena moonmath openrouter \
+                    tokenharbour iteracompute infronai tokenjuice logfare; do
     _cand_profile="$ZIMZILLA_HOME/$_candidate/source"
     [[ -r "$_cand_profile" ]] || continue
     # A profile is not a credential. Logfare's template carries a placeholder
@@ -170,7 +170,7 @@ if [[ "$_skip_profile" != "1" ]]; then
   # at all. That is a session that cannot start, for a reason that is not true.
   case "$_current_source" in
     tokenharbour|openrouter|moonmath|coarena|unorouter|unrestricted|respan|\
-numes|crownllm|kenari|aihubmix|beatapi|tryflama|dashpacket|gemini|deepai|wandb)
+numes|crownllm|kenari|aihubmix|beatapi|tryflama|dashpacket|sybil|nousai|gemini|deepai|wandb)
       if [[ -r "$ZIMZILLA_HOME/$_current_source/source" ]]; then
         LITELLM_ENV_FILE="${_env_override:-$ZIMZILLA_HOME/$_current_source/source}"
       fi
