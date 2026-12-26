@@ -42,12 +42,10 @@ from .. import deepcode as deepcode_mod
 from .. import discord_rpc as discord_mod
 from .. import crownllm as cl_mod
 from .. import kenari as kn_mod
-from .. import tryflama as tf_mod
 from .. import dashpacket as dp_mod
 from .. import sybil as sb_mod
 from .. import antseed as as_mod
 from .. import effort as effort_mod
-from .. import flex as flex_mod
 from .. import gemini as gm_mod
 from .. import hunt as hunt_mod
 from .. import inferbase as ib_mod
@@ -56,7 +54,6 @@ from .. import infronai as inf_mod
 from .. import iteracompute as ic_mod
 from .. import ldxhub as ldx_mod
 from .. import leadgen as leadgen_mod
-from .. import logfare as lf_mod
 from .. import mcp as mcp_mod
 from .. import memory as memory_mod
 from .. import moonmath as mm_mod
@@ -909,8 +906,6 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
     ]),
     ("upstreams", "UPSTREAMS", "where the tokens come from", [
         ("/zim-source", "show upstream sources and their status"),
-        ("/zim-logfare", "switch upstream to Logfare (direct, all models)"),
-        ("/zim-tokenjuice", "switch upstream to Token Juice (direct, shared key)"),
         ("/zim-tokenharbour", "switch upstream to TokenHarbour (hosted)"),
         ("/zim-openrouter", "switch upstream to OpenRouter (hosted)"),
         ("/zim-unorouter", "switch upstream to UnoRouter (hosted, free models)"),
@@ -919,7 +914,6 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/zim-numes", "switch upstream to Numes (hosted, free models only)"),
         ("/zim-crownllm", "switch upstream to CrowLLM (hosted, free models only)"),
         ("/zim-kenari", "switch upstream to Kenari (hosted, free models only)"),
-        ("/zim-tryflama", "switch upstream to TryFlama (direct, free models only)"),
         ("/zim-dashpacket", "switch upstream to Packet.ai Token Factory (direct, per-token)"),
         ("/zim-aihubmix", "switch upstream to AIHubMix (hosted, free models)"),
         ("/zim-beatapi", "switch upstream to BeatAPI (hosted, free models)"),
@@ -938,14 +932,12 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/zim-wanbd", "talk wandb.ai inference — your own key"),
         ("/zim-inferx", "switch upstream to InferX (direct, tenant key)"),
         ("/zim-inferbase", "switch upstream to Inferbase (direct, free price band)"),
-        ("/zim-flex", "switch upstream to the Flex playground (direct, no key, chat only)"),
         ("/zim-gemini", "switch upstream to Google Gemini (direct, free AI Studio tier)"),
         ("/zim-antseed", "switch upstream to AntSeed (local buyer, free peers)"),
         ("/protocol [auto|anthropic|openai]", "which wire protocol the endpoint speaks"),
         ("/openai-endpoint <url> [model]", "talk Chat Completions to any OpenAI-compatible endpoint"),
     ]),
     ("keys", "KEYS & CATALOGS", "store a key · see what it can reach", [
-        ("/tokenjuice-api-setup [key|clear]", "your own tj_ key — or fall back to the shared one"),
         ("/tokenharbour-api-setup <key>", "store your TokenHarbour API key"),
         ("/tokenharbour-models", "fetch the live catalog; show what is free"),
         ("/openrouter-api-setup [key]", "store your OpenRouter API key (optional)"),
@@ -961,8 +953,6 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/crownllm-models", "the live catalog — only :free models"),
         ("/kenari-api-setup [key]", "store your Kenari key — free models only"),
         ("/kenari-models", "the live catalog — pricing.free models"),
-        ("/tryflama-api-setup [key]", "store your TryFlama key — free models only"),
-        ("/tryflama-models", "the live catalog — free ids, tools-capable first"),
         ("/dashpacket-api-setup [key]", "store your Packet.ai key (hai_tf-)"),
         ("/dashpacket-models", "the live catalog — every model, tools-capable first"),
         ("/aihubmix-api-setup [key]", "store your AIHubMix API key (optional)"),
@@ -989,12 +979,9 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/sybil-models", "the live catalog — every model, free during the preview"),
         ("/nousai-api-setup [key]", "store your Nousai API key (nous-sk-)"),
         ("/nousai-models", "the live catalog — free models, Discord check-in"),
-        ("/flex-models", "the playground's twelve models and its three hard limits"),
         ("/gemini-api-setup [key]", "store your Google AI Studio key (free tier)"),
         ("/gemini-models", "the live catalog — what the free tier can actually call"),
         ("/antseed-models", "AntSeed's free models, and the peer to pin"),
-        ("/logfare-api-setup [key]", "use your own Logfare key (none ships)"),
-        ("/logfare-models", "fetch the live catalog; show what is up"),
         ("/ldxhub-api-setup [key]", "store your LDXHub API key (document jobs)"),
         ("/ldxhub-models [service]", "LDXHub models/engines — pick the default per service"),
         ("/models", "free models of an upstream — /models [source]"),
@@ -1519,7 +1506,7 @@ class ZimZillaApp(App):
         # The credential question is asked of the *source*, not the environment.
         # `cfg.api_key_present` reads ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY,
         # which is empty for a session started without the launcher even when
-        # `/logfare-api-setup` has stored a key — so the boot screen used to
+        # a setup command has stored a key — so the boot screen used to
         # report MISSING for a route that was perfectly set up, and "present"
         # for a route whose key the upstream would reject. `credential_state`
         # asks the module that owns the credential, which is the only answer
@@ -1641,17 +1628,11 @@ class ZimZillaApp(App):
                 f"filed {len(refiled)} hunt artefact(s) into per-wave "
                 "directories", ok=True)
         inp = self.query_one("#input", Input)
-        # Warm the Logfare catalog while the operator reads the banner, so the
-        # first /model is current instead of showing the declared fallback. Only
-        # for the local proxy: on a hosted source this would be a pointless
-        # round-trip to a status API that has nothing to do with the session.
-        if sources_mod.active_key(self.cfg.base_url) == "logfare":
-            self._warm_logfare_catalog()
         # Same reason, for the other local proxy with a public catalog: its
         # model ids are `provider/model`, none of which appear in the declared
         # fallback beyond the free one, so a cold cache would offer a one-entry
         # list until the operator happened to run /iteracompute-models.
-        elif sources_mod.active_key(self.cfg.base_url) == "iteracompute":
+        if sources_mod.active_key(self.cfg.base_url) == "iteracompute":
             self._warm_iteracompute_catalog()
         # And again for InfronAI, for the same reason: every id it serves is
         # `provider/model`, and the declared fallback is a snapshot of a free
@@ -1681,12 +1662,6 @@ class ZimZillaApp(App):
             self._warm_moonmath_catalog()
         elif sources_mod.active_key(self.cfg.base_url) == "coarena":
             self._warm_coarena_catalog()
-        # And TryFlama's, on the same terms as InferX's: the catalogue is
-        # key-gated, so a cold cache offers the declared free fallback and this
-        # is the cheapest read that says whether the key on disk is still
-        # accepted — the Models route answers 401 without one.
-        elif sources_mod.active_key(self.cfg.base_url) == "tryflama":
-            self._warm_tryflama_catalog()
         # And Packet.ai's, on the same terms: the catalogue is key-gated, so a
         # cold cache offers the declared fallback and this is the cheapest read
         # that says whether the key on disk is still accepted — the Models route
@@ -2985,9 +2960,6 @@ class ZimZillaApp(App):
         # The suite owns its own agent and proxy; it can open mid-turn.
         "zimsuite",
         "kenari-api-setup", "kenari-models", "zim-kenari",
-        # TryFlama's three, on the same terms: a mode-600 write, a catalogue
-        # read, and a client rebuild. None of them starts a turn.
-        "tryflama-api-setup", "tryflama-models", "zim-tryflama",
         # Packet.ai's three, on the same terms: a mode-600 write, a catalogue
         # read, and a client rebuild. None of them starts a turn.
         "dashpacket-api-setup", "dashpacket-models", "zim-dashpacket",
@@ -3013,10 +2985,6 @@ class ZimZillaApp(App):
         # Gemini's three, for the same reasons: a mode-600 write, a catalog
         # read, and a client rebuild. None of them starts a turn.
         "gemini-api-setup", "gemini-models", "zim-gemini",
-        # Flex has no setup command — the playground takes no key — so only the
-        # switch and the catalog are here. Both are a local read and a client
-        # rebuild, and neither starts a turn.
-        "flex-models", "zim-flex",
         "zim-antseed", "antseed-models",
         # DeepAI Code's free models: switching source and landing on a model is
         # a config write and a client rebuild — no turn is started.
@@ -3025,7 +2993,6 @@ class ZimZillaApp(App):
         # Claude Code hands the terminal to a child process and resumes when it
         # exits — no turn is started on the agent.
 
-        "logfare-api-setup", "logfare-models",
         # The Shodan key is a mode-600 write and a local read, like every other
         # /<source>-api-setup; it starts no turn.
         "shodan-api-setup",
@@ -3039,10 +3006,7 @@ class ZimZillaApp(App):
         "osint-tree",
         # `/effort` sets a field on the config and writes one small preference
         # file — no turn, no client rebuild — and the next request in the
-        # running turn picks the new level up, which is the point of raising it
-        # mid-answer. `/tokenjuice-api-setup` is a local read plus a mode-600
-        # write, like every other /<source>-api-setup.
-        "effort", "tokenjuice-api-setup", "tokenjuic-api-setup",
+        "effort",
         # Reading the session's own limits is a pure read of state that is
         # already in memory, and it is most useful *during* a long turn — "is
         # this about to hit a cap" is exactly the question a running turn
@@ -3141,14 +3105,6 @@ class ZimZillaApp(App):
             "reverse-engineer-tools": lambda a: self._cmd_reverse_engineer_tools(a),
             "zim-opencode": lambda a: self._cmd_zim_opencode(a),
 
-            "zim-logfare": lambda a: self._cmd_zim_source("logfare", a),
-            "zim-tokenjuice": lambda a: self._cmd_zim_source("tokenjuice", a),
-            # Two spellings, one handler. The shipped name carries the "e" its
-            # siblings have (/zim-tokenjuice, /tokenjuice-api-setup in the
-            # docs); the shorter one is accepted because it was asked for by
-            # that name and a mistyped command should not read as missing.
-            "tokenjuice-api-setup": lambda a: self._cmd_tokenjuice_key(a),
-            "tokenjuic-api-setup": lambda a: self._cmd_tokenjuice_key(a),
             "effort": lambda a: self._cmd_effort(a),
             "zim-tokenharbour": lambda a: self._cmd_zim_tokenharbour(a),
             "zim-openrouter": lambda a: self._cmd_zim_gateway("openrouter"),
@@ -3176,9 +3132,6 @@ class ZimZillaApp(App):
             "zim-kenari": lambda a: self._cmd_zim_gateway("kenari"),
             "kenari-api-setup": lambda a: self._cmd_gateway_key("kenari", a),
             "kenari-models": lambda a: self._cmd_models(["kenari"]),
-            "zim-tryflama": lambda a: self._cmd_zim_source("tryflama", a),
-            "tryflama-api-setup": lambda a: self._cmd_gateway_key("tryflama", a),
-            "tryflama-models": lambda a: self._cmd_models(["tryflama"]),
             "zim-dashpacket": lambda a: self._cmd_zim_source("dashpacket", a),
             "dashpacket-api-setup": lambda a: self._cmd_gateway_key(
                 "dashpacket", a),
@@ -3237,14 +3190,9 @@ class ZimZillaApp(App):
             "zim-inferbase": lambda a: self._cmd_zim_source("inferbase", a),
             "inferbase-api-setup": lambda a: self._cmd_gateway_key("inferbase", a),
             "inferbase-models": lambda a: self._cmd_models(["inferbase"]),
-            # Flex has no setup command on purpose: the playground takes no
-            # key, so there is nothing for one to write. `/flex-models` is the
-            # catalog and the limits, which is the whole surface.
-            "zim-flex": lambda a: self._cmd_zim_source("flex", a),
             "zim-gemini": lambda a: self._cmd_zim_source("gemini", a),
             "gemini-api-setup": lambda a: self._cmd_gateway_key("gemini", a),
             "gemini-models": lambda a: self._cmd_models(["gemini"]),
-            "flex-models": lambda a: self._cmd_models(["flex"]),
             "zim-deepseek": lambda a: self._cmd_zim_deepseek(a),
             "zim-wanbd": lambda a: self._cmd_zim_wanbd(a),
             "zim-zimthegoat": lambda a: self._cmd_zim_zimthegoat(a),
@@ -3252,8 +3200,6 @@ class ZimZillaApp(App):
             "openai-endpoint": lambda a: self._cmd_openai_endpoint(a),
             "antseed-models": lambda a: self._cmd_models(["antseed"]),
             "models": lambda a: self._cmd_models(a),
-            "logfare-api-setup": lambda a: self._cmd_logfare_key(a),
-            "logfare-models": lambda a: self._cmd_logfare_models(a),
             "ldxhub-api-setup": lambda a: self._cmd_ldxhub_key(a),
             "ldxhub-models": lambda a: self._cmd_ldxhub_models(a),
             "exit": lambda a: self.exit(),
@@ -3500,12 +3446,6 @@ class ZimZillaApp(App):
                       if active == "crownllm" else None)
         kn_catalog = (kn_mod.cached_free_models()
                       if active == "kenari" else None)
-        # TryFlama's is fetched too, and is the one catalogue here that
-        # publishes a window, an output ceiling AND a tool flag per entry — so
-        # it is what makes /model size a turn correctly and say "no tools"
-        # rather than offering a model that cannot drive the loop.
-        tf_catalog = (tf_mod.cached_free_models()
-                      if active == "tryflama" else None)
         # Packet.ai's is fetched too, and is the one catalogue here that
         # publishes a window AND a tool flag per entry while pricing nothing —
         # so it is what makes /model size a turn correctly, say "no tools"
@@ -3649,10 +3589,6 @@ class ZimZillaApp(App):
                 t.append(
                     f"  catalog {_catalog_clause(th_mod.catalog_age(), th_mod.CACHE_TTL)}"
                     " — /tokenharbour-models refetches it\n", style=p.dim)
-            elif active == "logfare":
-                t.append(
-                    f"  catalog {_catalog_clause(lf_mod.catalog_age(), lf_mod.CACHE_TTL)}"
-                    " — /logfare-models refetches it\n", style=p.dim)
             elif active == "unorouter":
                 t.append(
                     f"  catalog {_catalog_clause(uno_mod.catalog_age(), uno_mod.CACHE_TTL)}"
@@ -3684,17 +3620,7 @@ class ZimZillaApp(App):
                     "public; a key is needed\n  to send. Free models are RPM "
                     "limited (429 free_quota_rpm)\n",
                     style=p.dim)
-            elif active == "tryflama":
-                t.append(
-                    f"  catalog {_catalog_clause(tf_mod.catalog_age(), tf_mod.CACHE_TTL)}"
-                    " — free is one of four measured things: a :free or -free "
-                    "suffix, the\n  bare ids free / free-ai, the site's Unlimited "
-                    "badge, or a published\n  price of 0 in and 0 out. Anything "
-                    "metered cannot be selected. The\n  chat catalogue is "
-                    "key-gated, so /tryflama-models needs the key first.\n  Free "
-                    "models are provider-paced — a 429 is the provider, not the "
-                    "key\n", style=p.dim)
-            elif active == "dashpacket":
+            elif active == "kenari":
                 t.append(
                     f"  catalog {_catalog_clause(dp_mod.catalog_age(), dp_mod.CACHE_TTL)}"
                     " — every chat model the endpoint serves is offered, and the\n"
@@ -3825,20 +3751,19 @@ class ZimZillaApp(App):
         # prefix the gateway ignores.
         if active == "moonmath" and check_name.lower().startswith("zro/"):
             check_name = check_name[4:]
-        # Logfare is in this tuple for the same reason as the others, and its
-        # absence was the same bug a third time: its list is FETCHED, so with a
-        # cold or expired cache `models` is the hardcoded KNOWN_MODELS fallback,
-        # and a model Logfare serves right now gets refused as "not served by
-        # logfare" against a list that is not Logfare's. Measured on this box:
-        # `mimo-v2.6-flash` was live, absent from KNOWN_MODELS, and refused.
+        # The wrong answer was the common case rather than the corner: a model
+        # the source serves right now gets refused as "not served" against a
+        # hardcoded KNOWN_MODELS fallback when the cache is cold or expired.
+        # Measured on this box: `mimo-v2.6-flash` was live, absent from
+        # KNOWN_MODELS, and refused.
         #
         # It is also the source the operator is most likely to be on, so the
         # wrong answer was the common case rather than the corner.
         if active in ("tokenharbour", "openrouter", "unorouter", "antseed",
-                      "logfare", "aihubmix", "beatapi", "unrestricted",
+                      "aihubmix", "beatapi", "unrestricted",
                       "respan", "moonmath", "coarena", "iteracompute",
                       "infronai", "nvidia", "inferx", "inferbase", "deepai",
-                      "tryflama", "dashpacket", "sybil", "nousai") and (
+                      "dashpacket", "sybil", "nousai") and (
                 models is None or check_name not in models):
             fetched = None
             if active == "tokenharbour":
@@ -3908,18 +3833,6 @@ class ZimZillaApp(App):
                     fetched, _ = kn_mod.free_models()
                 else:
                     fetched = list(kn_catalog)
-            elif active == "tryflama":
-                # Key-gated rather than keyless — the credential is what makes
-                # this list exist — and filtered to free, tools-capable ids the
-                # same way NVIDIA's is filtered to chat entries. Fetched when
-                # the cache is cold or expired so a live model is not refused
-                # against a stale list.
-                if tf_catalog is None:
-                    creds = tf_mod.load_credentials()
-                    got, _ = tf_mod.free_models(creds[0] if creds else "")
-                    fetched = [m for m in (got or []) if m.tools] or None
-                else:
-                    fetched = list(tf_catalog)
             elif active == "dashpacket":
                 # Key-gated rather than keyless — the credential is what makes
                 # this list exist — and every chat id is offered, tools-capable
@@ -4057,13 +3970,6 @@ class ZimZillaApp(App):
                         creds[0] if creds else "")
                 else:
                     fetched = list(dc_catalog)
-            elif active == "logfare":
-                if lf_catalog is None:
-                    # The status API is public — no key, so this works before
-                    # anything has been authenticated.
-                    fetched, _ = lf_mod.fetch_models()
-                else:
-                    fetched = list(lf_catalog)
             if fetched is not None:
                 if active == "tokenharbour":
                     th_catalog = fetched
@@ -4081,8 +3987,6 @@ class ZimZillaApp(App):
                     cl_catalog = fetched
                 elif active == "kenari":
                     kn_catalog = fetched
-                elif active == "tryflama":
-                    tf_catalog = fetched
                 elif active == "dashpacket":
                     dp_catalog = fetched
                 elif active == "sybil":
@@ -4107,8 +4011,6 @@ class ZimZillaApp(App):
                     mm_catalog = fetched
                 elif active == "coarena":
                     co_catalog = fetched
-                elif active == "logfare":
-                    lf_catalog = fetched
                 elif active == "deepai":
                     dc_catalog = fetched
                 models = tuple(m.id for m in fetched)
@@ -4170,25 +4072,19 @@ class ZimZillaApp(App):
         rest = [m for m in ids if m not in free and m != self.cfg.model]
         return head + frees + rest
 
-    def _model_note(self, name: str, catalog, lf_catalog=None,
+    def _model_note(self, name: str, catalog,
                     as_catalog=None, uno_catalog=None, bp_catalog=None,
                     ic_catalog=None, inf_catalog=None,
                     nv_catalog=None, mm_catalog=None, co_catalog=None,
                     ix_catalog=None, ib_catalog=None,
                     unr_catalog=None, resp_catalog=None,
                     nm_catalog=None, cl_catalog=None, kn_catalog=None,
-                    dc_catalog=None, tf_catalog=None,
-                    dp_catalog=None) -> str:
+                    dc_catalog=None, dp_catalog=None) -> str:
         """The price/context note beside a model in /model.
 
         TokenHarbour's catalog is authoritative for its own models — it is the
         gateway's own price, not this harness's estimate — so it wins when
         present. Everywhere else the local estimate table answers, as before.
-
-        Logfare's catalog has no prices, but it has something the estimate table
-        cannot know: whether the model is actually up. A model Logfare reports as
-        unstable is called out, so a degraded pick is a choice rather than a
-        surprise three turns in.
 
         AntSeed's catalog is read last and is the only one that answers for a
         *pinned* id as well as a bare one, since the name on screen is
@@ -4255,23 +4151,6 @@ class ZimZillaApp(App):
             # no per-model price. Falling through to the estimate table would
             # print $1.00/$3.00 beside a model that costs nothing.
             return "free (dev tier)"
-        if tf_mod.is_tryflama(self.cfg.base_url):
-            # The catalogue publishes no price on the Chat Completions route,
-            # so the estimate table would be printing a figure nothing here can
-            # know. The *site* price map does publish one, and when that is warm
-            # it answers — which is the whole point for the ids carrying no
-            # `:free` suffix: `deepseek-v4.1-flash-1017` is badged Unlimited and
-            # priced 0/0, and a bare id test would call it unpriced.
-            found = tf_mod.model_for(name, tf_catalog)
-            if found is not None and found.unlimited:
-                return "unlimited"
-            if found is not None and found.free:
-                return "free"
-            if found is not None and (found.price_in is not None
-                                      or found.price_out is not None):
-                return (f"${found.price_in or 0:g}/${found.price_out or 0:g} "
-                        "per Mtok")
-            return "free" if tf_mod.is_free_id(name) else "unpriced"
         if dp_mod.is_dashpacket(self.cfg.base_url):
             # The catalogue publishes no price on any entry, and the provider's
             # own page says Token Factory is free at launch, then billed per 1M
@@ -4322,9 +4201,6 @@ class ZimZillaApp(App):
             return "free plan (auto routes within the band)"
         pin, pout = price_for(name)
         note = f"${pin:.2f}/${pout:.2f} per Mtok"
-        health = lf_mod.health_for(name) if lf_catalog else None
-        if health is not None and not health.healthy:
-            note += f"  ·  {health.status}" if health.status else "  ·  degraded"
         return note
 
     def _uno_upstream_clause(self, name: str, uno_catalog) -> str:
@@ -5026,39 +4902,11 @@ class ZimZillaApp(App):
         self._sys_line(f"theme switched to {name}", ok=True)
 
     # ---- upstream sources ------------------------------------------------
-    # /zim-logfare and /zim-tokenjuice repoint the session at a different
-    # upstream. Both go down independently, so this is the failover: the key,
-    # base_url and client are all rebuilt in place, and the choice is persisted
-    # so the next launch starts on the one that worked. Logfare is a local
-    # proxy; Token Juice is reached directly and has none.
-    #
-    # Logfare is a full switch target. Its key is shared, so it can hit the
-    # upstream's daily budget — a 429 that the turn path reports rather than
-    # retries — but that is a reason to say so when it happens, not a reason to
-    # refuse the route.
     def _cmd_zim_source(self, key: str | None, args: list[str] | None = None) -> None:
         """/zim-<source> [proxy] — switch upstream, directly when possible."""
         p = self.palette
         found = sources_mod.discover()
         use_proxy = any(str(a).strip().lower() == "proxy" for a in (args or []))
-
-        # /zim-tokenjuice <tj_ key> replaces the key before switching. The
-        # shared profile in the tree makes the route work out of the box, but a
-        # rotated or mistyped key has to be replaceable without editing a file
-        # by hand — and the personal profile always wins over the shared one.
-        if key == "tokenjuice":
-            token_arg = next((str(a).strip() for a in (args or [])
-                              if sources_mod.is_tokenjuice_key(str(a))), None)
-            if token_arg:
-                try:
-                    path = sources_mod.save_token(token_arg)
-                except OSError as e:
-                    self._sys_line(
-                        f"could not save the Token Juice key: {e}", warn=True)
-                    return
-                self._sys_line(f"Token Juice key saved to {path} (mode 600)",
-                               ok=True)
-                found = sources_mod.discover()
 
         if key is None:
             # Bare /zim-source: just show what is available and which is live.
@@ -5127,7 +4975,6 @@ class ZimZillaApp(App):
                 ("numes", nm_mod, "Numes", "/numes-api-setup"),
                 ("crownllm", cl_mod, "CrowLLM", "/crownllm-api-key"),
                 ("kenari", kn_mod, "Kenari", "/kenari-api-setup"),
-                ("tryflama", tf_mod, "TryFlama", "/tryflama-api-setup"),
                 ("dashpacket", dp_mod, "Packet.ai", "/dashpacket-api-setup"),
                 ("sybil", sb_mod, "Sybil", "/sybil-api-setup"),
                 ("nousai", ns_mod, "Nousai", "/nousai-api-setup"),
@@ -5141,7 +4988,6 @@ class ZimZillaApp(App):
                 ("coarena", co_mod, "Coarena", "/coarena-api-setup"),
                 ("inferx", ix_mod, "InferX", "/inferx-api-setup"),
                 ("inferbase", ib_mod, "Inferbase", "/inferbase-api-setup"),
-                ("flex", flex_mod, "Flex playground", "no key needed"),
                 ("gemini", gm_mod, "Google Gemini", "/gemini-api-setup"),
             ), key=lambda row: sources_mod.rank(row[0])):
                 # IteraCompute and InfronAI have local proxies, so when their
@@ -5160,8 +5006,8 @@ class ZimZillaApp(App):
                     # missing, so the port is the honest detail to show.
                     t.append(f":{_mod.PROXY_PORT}  {_label:<12} ",
                              style=p.primary)
-                elif _kind in ("nvidia", "inferx", "inferbase", "flex",
-                               "gemini", "tryflama", "dashpacket", "sybil",
+                elif _kind in ("nvidia", "inferx", "inferbase",
+                               "gemini", "dashpacket", "sybil",
                                "nousai"):
                     # Neither hosted-by-us nor proxied: the upstream is reached
                     # directly, so the row says so the way Token Juice's does.
@@ -5169,12 +5015,7 @@ class ZimZillaApp(App):
                     t.append(f"{'direct':<7}{_label:<12} ", style=p.primary)
                 else:
                     t.append(f"      hosted  {_label:<12} ", style=p.primary)
-                if _kind == "flex":
-                    # No credential exists, so "no key" would read as a setup
-                    # step the operator has not done. Say what is true: the
-                    # route needs nothing, and it is a chat playground.
-                    t.append("no key needed · chat only\n", style=p.accent)
-                elif creds is None:
+                if creds is None:
                     t.append(f"no key — {_setup}\n", style=p.amber)
                 else:
                     t.append(f"key from {creds[2]}\n", style=p.accent)
@@ -5208,7 +5049,7 @@ class ZimZillaApp(App):
             t.append("\n  wire protocol  ", style=p.dim)
             t.append(f"{self.agent.protocol}", style=f"bold {p.accent}")
             t.append(f"  ·  {self.cfg.base_url}\n", style=p.dim)
-            t.append("  switch with  /zim-logfare,  /zim-tokenharbour,\n"
+            t.append("  switch with  /zim-tokenharbour,\n"
                      "                 /zim-openrouter,\n"
                      "                 /zim-unorouter,  /zim-unrestricted,\n"
                      "                 /zim-respan,  /zim-numes,\n"
@@ -5219,8 +5060,8 @@ class ZimZillaApp(App):
                      "                 /zim-moonmath,  /zim-coarena,\n"
                      "                 /zim-wandb,\n"
                      "                 /zim-inferx,  /zim-inferbase,\n"
-                     "                 /zim-flex,  /zim-gemini,\n"
-                     "                 /zim-tryflama,  /zim-dashpacket,\n"
+                     "                 /zim-gemini,\n"
+                     "                 /zim-dashpacket,\n"
                      "                 /zim-sybil,  /zim-nousai,\n"
                      "                 or  /zim-antseed\n",
                      style=p.dim)
@@ -5244,13 +5085,6 @@ class ZimZillaApp(App):
                 self._sys_line(
                     f"{_label} is not set up on this machine — set your key "
                     f"with /{key}-api-setup <key>", warn=True)
-                return
-            if key == "tokenjuice":
-                # No proxy files to miss: the profile is the whole install.
-                self._sys_line(
-                    "Token Juice is not set up on this machine — write your "
-                    "tj_ key to ~/.zimzilla/tokenjuice/source (mode 600); the "
-                    "format is in source.example beside it", warn=True)
                 return
             if key == "nvidia":
                 # Same shape as Token Juice — the profile IS the install — but
@@ -5289,15 +5123,6 @@ class ZimZillaApp(App):
                     "/gemini-api-setup <AQ. key> (free at aistudio.google.com)",
                     warn=True)
                 return
-            if key == "tryflama":
-                # Same shape as InferX and Gemini: the catalogue is key-gated,
-                # so until this command writes a profile there is not even a
-                # model list to show — the Models route answers 401 without one.
-                self._sys_line(
-                    "TryFlama is not set up on this machine — set your key with "
-                    "/tryflama-api-setup <tf_sk_ key> (from ai.tryflama.com)",
-                    warn=True)
-                return
             if key == "dashpacket":
                 # Same shape as TryFlama: the catalogue is key-gated, so until
                 # this command writes a profile there is not even a model list
@@ -5325,16 +5150,6 @@ class ZimZillaApp(App):
                     "Nousai is not set up on this machine — set your key with "
                     "/nousai-api-setup <nous-sk- key> (from nousai.site)",
                     warn=True)
-                return
-            if key == "flex":
-                # The only source that cannot be missing for want of a key: its
-                # profile ships in the tree and carries no credential. Reaching
-                # here means the checkout is incomplete, which is a different
-                # problem from a missing key and deserves a different sentence.
-                self._sys_line(
-                    "the Flex playground route is missing from this checkout — "
-                    "packaging/flex/source should ship with it; reinstall or "
-                    "restore that file", warn=True)
                 return
             self._sys_line(
                 f"source '{key}' is not available — profile, config or service missing",
@@ -5490,7 +5305,7 @@ class ZimZillaApp(App):
             # correct state rather than a broken profile. Every other source
             # still stops here, because for them a missing token means the
             # profile is half-written and the first turn would 401.
-            if not token and src.key != "flex":
+            if not token:
                 self._sys_line(
                     f"{src.label} profile has no ANTHROPIC_AUTH_TOKEN: "
                     f"{src.profile}", warn=True)
@@ -5535,13 +5350,7 @@ class ZimZillaApp(App):
     @staticmethod
     def _replace_key_hint(src) -> str:
         """The command that replaces this source's key, for a 401 message.
-
-        Parameterised because the message used to name ``/zim-tokenjuice``
-        whatever source had refused: an operator on any other route was told to
-        replace a key they were not using.
         """
-        if src.key == "tokenjuice":
-            return "/zim-tokenjuice <tj_ key>"
         if src.key == "nvidia":
             return "/nvidia-api-setup <nvapi- key>"
         if src.key == "wandb":
@@ -5552,16 +5361,10 @@ class ZimZillaApp(App):
             return "/inferbase-api-setup <inf_ key>"
         if src.key == "gemini":
             return "/gemini-api-setup <AQ. key>"
-        if src.key == "tryflama":
-            return "/tryflama-api-setup <tf_sk_ key>"
         if src.key == "dashpacket":
             return "/dashpacket-api-setup <hai_tf- key>"
         if src.key == "sybil":
             return "/sybil-api-setup <key>"
-        if src.key == "flex":
-            # There is no key to replace, so the honest answer is the route
-            # itself rather than a setup command that does not exist.
-            return "nothing — the Flex playground takes no key"
         return f"/{src.key}-api-setup <key>"
 
     def _cmd_zim_deepseek(self, args) -> None:
@@ -5827,20 +5630,6 @@ class ZimZillaApp(App):
                 ok = True
                 detail = f"{len(models)} models"
                 ids = [m.id for m in models if m.free]
-        elif src.key == "tryflama":
-            # InferX's case: the Models route is **key-gated** (401 without a
-            # credential), so the probe *is* the key check — no separate verify
-            # call, and a provider rate limit cannot fail a working key because
-            # only a 401/403 does. Read through the module rather than
-            # `openai_compat.probe` so the switch warms the same cache `/model`
-            # and `/tryflama-models` read: one round-trip does both jobs.
-            models, err = tf_mod.fetch_models(token or "")
-            if models is None:
-                ok, detail, ids = False, err, []
-            else:
-                ok = True
-                detail = f"{len(models)} models"
-                ids = [m.id for m in models if m.free and m.tools]
         elif src.key == "dashpacket":
             # InferX's case: the Models route is **key-gated** (403 with no
             # credential, 401 with a wrong one), so the probe *is* the key check
@@ -5882,15 +5671,6 @@ class ZimZillaApp(App):
                 ok = True
                 detail = f"{len(models)} models"
                 ids = [m.id for m in models if m.chat]
-        elif src.key == "flex":
-            # Neither of the two cases above, because there is no credential to
-            # check and no Models route to probe: the playground authenticates
-            # nothing and publishes no catalog. `verify` makes one tiny real
-            # chat call, which is the only thing that proves the route, and the
-            # ids come from the module's declared list — the same list `/model`
-            # and `/flex-models` read, so the picker and the switch agree.
-            ok, detail = flex_mod.verify(chosen)
-            ids = list(flex_mod.model_ids()[0] or [])
         else:
             ok, detail = oa_mod.probe(route.base_url, token)
             ids = list(oa_mod.cached_ids(route.base_url))
@@ -5904,8 +5684,7 @@ class ZimZillaApp(App):
         # place that the account may not be funded for.
         mod = {"iteracompute": ic_mod, "infronai": inf_mod,
                "nvidia": nv_mod, "wandb": wb_mod, "inferx": ix_mod,
-               "inferbase": ib_mod, "flex": flex_mod,
-               "gemini": gm_mod, "tryflama": tf_mod,
+               "inferbase": ib_mod, "gemini": gm_mod,
                "dashpacket": dp_mod, "sybil": sb_mod,
                "nousai": ns_mod}.get(src.key)
         if mod is not None:
@@ -5947,18 +5726,6 @@ class ZimZillaApp(App):
             if fresh:
                 return fresh, name
             return name, None
-        if src.key != "logfare":
-            return name, None
-        models, _ = await asyncio.to_thread(lf_mod.fetch_models)
-        if not models:
-            return name, None
-        served = {m.id for m in models}
-        if name in served:
-            return name, None
-        # The declared default is the fallback, not the current name: it is the
-        # one string guaranteed to be both in the table and in the catalog.
-        if src.model in served:
-            return src.model, name
         return name, None
 
     # ---- TokenHarbour ----------------------------------------------------
@@ -6074,34 +5841,6 @@ class ZimZillaApp(App):
         # /model reads, so the two commands agree.
         self._refresh_model_choices()
 
-    # ---- logfare catalog --------------------------------------------------
-    def _cmd_logfare_models(self, args) -> None:
-        """/logfare-models — fetch Logfare's live catalog and show what is up.
-
-        The status API is public, so this needs no key and works before the
-        operator has authenticated anything. That is also why it is the one
-        catalog that can be warmed at startup.
-        """
-        self._sys_line("fetching the Logfare catalog…")
-        self._fetch_logfare_models()
-
-    @work(exclusive=True, thread=True)
-    def _fetch_logfare_models(self) -> None:
-        """The blocking fetch, off the UI thread, then a call back on it."""
-        models, err = lf_mod.fetch_models()
-        self.call_from_thread(self._show_logfare_models, models, err)
-
-    @work(exclusive=True, thread=True)
-    def _warm_logfare_catalog(self) -> None:
-        """Fetch the catalog once at startup, silently.
-
-        Deliberately says nothing, on success or failure: a launch that cannot
-        reach the status API is still a working launch — /model falls back to
-        the declared list and says so, and /logfare-models reports the failure
-        on demand. A catalog that is merely *fresh* is not news.
-        """
-        lf_mod.fetch_models()
-
     @work(exclusive=True, thread=True)
     def _warm_iteracompute_catalog(self) -> None:
         """Fetch IteraCompute's catalog once at startup, silently.
@@ -6150,19 +5889,6 @@ class ZimZillaApp(App):
         """
         creds = ix_mod.load_credentials()
         ix_mod.fetch_models(creds[0] if creds else "")
-
-    @work(exclusive=True, thread=True)
-    def _warm_tryflama_catalog(self) -> None:
-        """Fetch TryFlama's catalogue once at startup, silently.
-
-        Silent for the same reason the other warm-ups are: a launch that cannot
-        reach the endpoint is still a working launch, /model falls back to the
-        declared free list, and /tryflama-models reports the failure on demand.
-        The key is sent because the catalogue is key-gated — a keyless fetch
-        would answer 401 and warm nothing.
-        """
-        creds = tf_mod.load_credentials()
-        tf_mod.fetch_models(creds[0] if creds else "")
 
     @work(exclusive=True, thread=True)
     def _warm_dashpacket_catalog(self) -> None:
@@ -6251,31 +5977,6 @@ class ZimZillaApp(App):
         co_mod.fetch_models()
 
     @work(exclusive=True, thread=True)
-    def _verify_tryflama_key(self, token: str) -> None:
-        """Prove a just-stored TryFlama key with one read-only request. Blocking.
-
-        Runs on the worker thread: ``/tryflama-api-setup`` must not stall the UI
-        on a network call, and the answer is worth having before the first turn
-        rather than after it. The probe is ``GET /v1/models`` — the route that
-        answers 401 without a credential — and its reply carries the catalogue,
-        so the same round-trip says how many free models the key can reach.
-        """
-        ok, detail = tf_mod.verify_key(token)
-        self.call_from_thread(self._report_tryflama_key, ok, detail)
-
-    def _report_tryflama_key(self, ok: bool, detail: str) -> None:
-        """Say what the probe found, without claiming more than it proved.
-
-        ``ok`` is False only for a rejected key or an unreachable host; a 429 or
-        5xx comes back True with the reason in ``detail``, so the line names the
-        check rather than declaring the key good or bad.
-        """
-        if ok:
-            self._sys_line(f"TryFlama key check: {detail}", ok=True)
-        else:
-            self._sys_line(f"TryFlama key check failed: {detail}", warn=True)
-
-    @work(exclusive=True, thread=True)
     def _verify_sybil_key(self, token: str) -> None:
         """Prove a just-stored Sybil key with one read-only request. Blocking.
 
@@ -6338,36 +6039,10 @@ class ZimZillaApp(App):
         else:
             self._sys_line(f"Zro key check failed: {detail}", warn=True)
 
-    def _show_logfare_models(self, models, err: str) -> None:
-        p = self.palette
-        if models is None:
-            self._sys_line(f"Logfare: {err}", warn=True)
-            return
-        t = Text()
-        t.append("  LOGFARE — LIVE MODELS\n\n", style=f"bold {p.accent}")
-        if not models:
-            t.append("  Logfare is serving no chat models right now.\n",
-                     style=p.amber)
-        else:
-            for m in models:
-                mark = "◉" if m.id == self.cfg.model else "○"
-                style = f"bold {p.accent}" if m.id == self.cfg.model else p.primary
-                t.append(f"  {mark} {m.id:<26}", style=style)
-                # A degraded model is flagged in amber rather than dim: it is
-                # the one thing on this screen worth noticing.
-                t.append(m.blurb + "\n", style=p.dim if m.healthy else p.amber)
-            t.append("\n  pick one with  ", style=p.dim)
-            t.append("/model <name>\n", style=f"bold {p.primary}")
-        t.append(f"  {len(models)} chat models served · fetched from "
-                 f"{lf_mod.HOST}{lf_mod.STATUS_PATH}\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
-        # The popup and /model both read the cache this fetch just warmed.
-        self._refresh_model_choices()
-
     def _cmd_zim_tokenharbour(self, args) -> None:
         """/zim-tokenharbour — repoint the session at the hosted gateway.
 
-        Unlike /zim-logfare there is no local proxy to start and no shipped
+        There is no local proxy to start and no shipped
         profile: the key comes from wherever the operator put it
         — the environment (a sourced ~/claude-source profile), ZimZilla's own
         profile, or a ~/claude-source file — and the model defaults to a free
@@ -6492,12 +6167,6 @@ class ZimZillaApp(App):
         # key-handling code — the same read/write against a mode-600 profile.
         if kind == "gemini":
             return gm_mod, "Google Gemini"
-        # Direct-only and key-owned, like Gemini one line up: `/zim-tryflama`
-        # goes through `_cmd_zim_source`, and this is what lets
-        # `/tryflama-api-setup` share the key-handling code — the same
-        # read/write against a mode-600 profile.
-        if kind == "tryflama":
-            return tf_mod, "TryFlama"
         # Direct-only and key-owned, like TryFlama one line up: `/zim-dashpacket`
         # goes through `_cmd_zim_source`, and this is what lets
         # `/dashpacket-api-setup` share the key-handling code — the same
@@ -6533,208 +6202,6 @@ class ZimZillaApp(App):
         if kind == "antseed":
             return as_mod, "AntSeed"
         return None
-
-    def _cmd_logfare_key(self, args) -> None:
-        """/logfare-api-setup [key] — use your own Logfare key.
-
-        No Logfare key ships in this repository, so this is where the first one
-        comes from. It goes to ``~/.zimzilla/logfare/source``, mode 600, which
-        the launcher and ``/zim-logfare`` read. Logfare applies a per-account
-        budget — 20/min, 500/hour, 2500/day, three concurrent, then a 429 with a
-        Retry-After until the UTC day rolls over — and a second key is a second
-        budget.
-
-        Logfare is reached directly (``https://logfare.ai/v1``), so the key is
-        in force as soon as the client is rebuilt: there is no proxy holding its
-        own copy that would need a restart.
-
-        Nothing is echoed. The confirmation names the last four characters,
-        which tells two keys apart and is not enough to be one.
-        """
-        p = self.palette
-        if not args:
-            creds = lf_mod.load_credentials()
-            t = Text()
-            t.append("  LOGFARE API KEY\n\n", style=f"bold {p.accent}")
-            if creds is None:
-                t.append("  no key found.\n\n", style=p.amber)
-                t.append("  get one at    ", style=p.dim)
-                t.append("https://logfare.ai", style=p.primary)
-                t.append("  (they start with lfu_)\n\n", style=p.dim)
-            else:
-                token, _, origin = creds
-                shared = str(origin) == str(lf_mod.SHIPPED_PROFILE)
-                t.append("  in use   ", style=p.dim)
-                t.append(f"…{token[-4:]}  ", style=p.primary)
-                t.append("shared by every install\n" if shared else "yours\n",
-                         style=p.amber if shared else p.accent)
-                t.append("  from     ", style=p.dim)
-                t.append(origin + "\n", style=p.primary)
-                if shared:
-                    t.append("  one budget for all of them: ", style=p.dim)
-                    t.append(
-                        "20/min, 500/hour, 2500/day, 3 concurrent,\n"
-                        "  then a 429 until the UTC day rolls over.\n", style=p.dim)
-                    t.append("  your own key lifts that: ", style=p.dim)
-                    t.append("https://logfare.ai\n", style=p.primary)
-            t.append("\n  set it with  ", style=p.dim)
-            t.append("/logfare-api-setup <key>\n", style=f"bold {p.primary}")
-            t.append(f"  stored in     {lf_mod.PROFILE}\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
-            return
-
-        key = str(args[0]).strip()
-        if not lf_mod.looks_like_key(key):
-            self._sys_line(
-                "that does not look like an API key — paste just the key, "
-                "not the whole `export` line", warn=True)
-            return
-        if not key.startswith(lf_mod.KEY_PREFIX):
-            # A hint, not a refusal: a real key of an unexpected shape is worth
-            # more stored than rejected, and a wrong key only costs one 401.
-            self._sys_line(
-                f"Logfare keys start with {lf_mod.KEY_PREFIX!r} — storing this "
-                "one anyway", warn=True)
-
-        direct = lf_mod.is_logfare(self.cfg.base_url)
-        live = direct or lf_mod.active_endpoint(self.cfg.base_url)
-        # Keep the model the session is on: setting a key is not a model choice.
-        path = lf_mod.save_key(key, self.cfg.model if live else "")
-        lf_mod.clear_cache()          # a new key means a new quota, refetch
-        self._sys_line(f"Logfare key saved (…{key[-4:]}) to {path}", ok=True)
-        if live:
-            # The key is sent by this client, so it is in force as soon as the
-            # client is rebuilt. A session launched on the retired :4001 profile
-            # is moved onto the direct route here too: the address it was
-            # pointing at has no proxy behind it any more.
-            src = sources_mod.discover().get("logfare")
-            if src is not None and src.is_direct_only:
-                route = sources_mod.direct_route(src)
-                if route is not None:
-                    self.cfg.base_url = route.base_url
-                    self.cfg.protocol = "openai"
-            self.cfg.auth_token = key
-            self.cfg.api_key = ""
-            self.agent._client = None
-            self._sys_line("applied to this session — no restart", ok=True)
-        else:
-            self._sys_line("switch to it with /zim-logfare")
-
-    def _cmd_tokenjuice_key(self, args) -> None:
-        """/tokenjuice-api-setup [key|clear] — your own Token Juice key.
-
-        The shared key in the tree (``packaging/tokenjuice/source``) is what
-        makes a fresh clone work with no signup, and it is deliberately
-        committed. **This command never touches it.** A personal key goes to
-        ``$ZIMZILLA_HOME/tokenjuice/source`` — mode 600, the same
-        ``export VAR="value"`` format as every other profile — which the
-        discovery chain reads first, so replacing the shared key locally needs
-        no repository change. ``clear`` removes only that personal file and the
-        shared key takes over again.
-
-        The key is never echoed: the confirmation names the file and the last
-        four characters, enough to tell one key from another and not enough to
-        be one. Same rule as every other ``/<source>-api-setup``.
-
-        ``/zim-tokenjuice <key>`` remains the one-step "set it and switch"; this
-        command is the setup half on its own, so a key can be replaced while the
-        session is on a different route without repointing it.
-        """
-        p = self.palette
-        word = str(args[0]).strip() if args else ""
-
-        if not word or word.lower() in ("status", "show"):
-            st = sources_mod.tokenjuice_status()
-            t = Text()
-            t.append("  TOKEN JUICE KEY\n\n", style=f"bold {p.accent}")
-            t.append("  in force     ", style=p.dim)
-            if not st.origin:
-                t.append("nothing found\n", style=p.amber)
-            else:
-                label = {
-                    "personal": "your own key",
-                    "legacy": "your key (older layout)",
-                    "shipped": "the shared key",
-                }.get(st.origin, st.origin)
-                t.append(f"{label}  ····{st.tail}\n", style=p.primary)
-                t.append("  from         ", style=p.dim)
-                t.append(f"{st.path}\n", style=p.dim)
-            if st.base_url:
-                t.append("  upstream     ", style=p.dim)
-                t.append(st.base_url + "\n", style=p.primary)
-            if st.model:
-                t.append("  model        ", style=p.dim)
-                t.append(st.model + "\n", style=p.primary)
-            t.append("\n  the shared key is public by design — every clone "
-                     "spends it.\n", style=p.dim)
-            t.append("  a personal key replaces it locally and is read "
-                     "first.\n\n", style=p.dim)
-            t.append("  set it with    ", style=p.dim)
-            t.append("/tokenjuice-api-setup tj_…\n", style=f"bold {p.primary}")
-            t.append("  fall back to the shared one with  ", style=p.dim)
-            t.append("/tokenjuice-api-setup clear\n", style=f"bold {p.primary}")
-            t.append("  stored in      ", style=p.dim)
-            t.append(f"{sources_mod.tokenjuice_profile()}  (mode 600)\n",
-                     style=p.dim)
-            self.query_one(ChatPane).write_block(t)
-            return
-
-        if word.lower() in ("clear", "reset", "shared", "default"):
-            try:
-                removed = sources_mod.clear_token()
-            except OSError as e:
-                self._sys_line(
-                    f"could not remove the personal Token Juice profile: {e}",
-                    warn=True)
-                return
-            if removed is None:
-                self._sys_line(
-                    "no personal key to clear — the shared key is already in "
-                    "force")
-            else:
-                self._sys_line(
-                    f"removed {removed} — the shared key is in force again",
-                    ok=True)
-            # The client holds the token it read at switch time, so a clear on
-            # the live route has to reload it or the old key stays in memory
-            # until the next launch — the "saved but not in force" failure the
-            # NVIDIA command documents.
-            if sources_mod.active_key(self.cfg.base_url) == "tokenjuice":
-                src = sources_mod.discover().get("tokenjuice")
-                env = sources_mod.load_profile(src) if src is not None else {}
-                self.cfg.auth_token = env.get("ANTHROPIC_AUTH_TOKEN") or None
-                self.cfg.api_key = env.get("ANTHROPIC_API_KEY") or ""
-                self.agent._client = None
-                self._sys_line("applied to this session — no restart", ok=True)
-            else:
-                self._sys_line(
-                    "the route is not Token Juice right now — /zim-tokenjuice "
-                    "to switch")
-            self._sys_line(
-                "the shipped key was not touched — it stays public in the tree")
-            return
-
-        if not sources_mod.is_tokenjuice_key(word):
-            self._sys_line(
-                "that does not look like a Token Juice key — paste just the "
-                "tj_ key, not the whole `export` line", warn=True)
-            return
-        try:
-            path = sources_mod.save_token(word)
-        except OSError as e:
-            self._sys_line(f"could not save the Token Juice key: {e}", warn=True)
-            return
-        self._sys_line(
-            f"Token Juice key saved (…{word[-4:]}) to {path} (mode 600)", ok=True)
-        if sources_mod.active_key(self.cfg.base_url) == "tokenjuice":
-            self.cfg.auth_token = word
-            self.cfg.api_key = ""
-            self.agent._client = None
-            self._sys_line("applied to this session — no restart", ok=True)
-        else:
-            self._sys_line("switch to it with /zim-tokenjuice")
-        self._sys_line(
-            "the shared key in the tree was not modified — it stays public")
 
     def _cmd_deepai_key(self, args) -> None:
         """/deepai-api-setup <key|clear> — store your DeepAI Code api_key.
@@ -7003,22 +6470,6 @@ class ZimZillaApp(App):
                     "before it can list anything.\n",
                     style=p.dim,
                 )
-            if kind == "tryflama":
-                t.append("  get a key at  ", style=p.dim)
-                t.append("https://ai.tryflama.com — API keys\n", style=p.primary)
-                t.append("  keys start    ", style=p.dim)
-                t.append(f"{tf_mod.KEY_PREFIX}  · free, no per-minute request "
-                         "ceiling\n", style=p.dim)
-                t.append("  note:        ", style=p.dim)
-                t.append(
-                    "free is one of four measured things — a :free or -free "
-                    "suffix, the bare\n               ids free / free-ai, the "
-                    "site's Unlimited badge, or a published\n               "
-                    "price of 0 in and 0 out — so /model cannot land on a "
-                    "metered id.\n               The chat catalogue is "
-                    "key-gated, so /tryflama-models needs the\n               "
-                    "key first. Free models are provider-paced: a 429 is the "
-                    "provider,\n               not the key\n", style=p.dim)
             if kind == "dashpacket":
                 t.append("  get a key at  ", style=p.dim)
                 t.append("https://packet.ai — Token Factory › API keys\n",
@@ -7095,12 +6546,6 @@ class ZimZillaApp(App):
             # answers 401 without a credential — one read-only GET proves the
             # key, and the same reply carries the day's allowance.
             self._verify_coarena_key(key)
-        if kind == "tryflama":
-            # TryFlama's Models route is key-gated — 401 without a credential,
-            # 401 with a bad one — so one read-only GET proves the key that was
-            # just stored, and the same reply carries the catalogue. Off the UI
-            # thread: it is a network call.
-            self._verify_tryflama_key(key)
         if kind == "dashpacket":
             # Packet.ai's Models route is key-gated too — 403 with no credential,
             # 401 with a wrong one — so one read-only GET proves the key that was
@@ -7133,12 +6578,6 @@ class ZimZillaApp(App):
             self.agent._client = None
             self._sys_line("applied to this session — no restart", ok=True)
             return
-        if kind == "tryflama" and tf_mod.is_tryflama(self.cfg.base_url):
-            # The route is direct and the client already holds the *old* token,
-            # which it read from the profile at switch time. Without this the
-            # new key is on disk and nowhere else until the next launch — the
-            # "saved but not in force" failure TokenHarbour's command documents.
-            self.cfg.auth_token = key
             self.cfg.api_key = ""
             self.agent._client = None
             self._sys_line("applied to this session — no restart", ok=True)
@@ -7437,9 +6876,6 @@ class ZimZillaApp(App):
         elif kind == "kenari":
             self._sys_line("free models only — /kenari-models to see the list")
             self._fetch_models(kind)
-        elif kind == "tryflama":
-            self._sys_line("free models only — /tryflama-models to see the list")
-            self._fetch_models(kind)
         elif kind == "dashpacket":
             self._sys_line(
                 "free at launch — /dashpacket-models to see the list")
@@ -7715,14 +7151,14 @@ class ZimZillaApp(App):
         key = {"zro-moonmath": "moonmath", "zro-moonmatch": "moonmath",
                "zro": "moonmath"}.get(key, key)
 
-        known = {"logfare", "tokenjuice", "tokenharbour", "openrouter",
+        known = {"tokenharbour", "openrouter",
                  "unorouter", "unrestricted", "respan", "numes", "crownllm",
                  "kenari", "antseed",
                  "aihubmix",
                  "beatapi", "coarena",
                  "moonmath", "iteracompute", "infronai", "nvidia", "wandb",
-                 "inferx", "inferbase", "flex", "gemini", "deepai",
-                 "tryflama", "dashpacket", "sybil"}
+                 "inferx", "inferbase", "gemini", "deepai",
+                 "dashpacket", "sybil"}
         if key not in known:
             self._sys_line(
                 f"unknown upstream: {key} — try one of "
@@ -7876,16 +7312,6 @@ class ZimZillaApp(App):
             if creds is None:
                 return None, "no key — set one with /gemini-api-setup <key>"
             return gm_mod.usable_free_models(creds[0])
-        if kind == "tryflama":
-            # Key-gated, like Gemini's: the Models route answers 401 without a
-            # credential, so there is nothing to list before the key exists.
-            # `usable_free_models` rather than `free_models`: the pane it feeds
-            # is titled FREE MODELS, and "free" here now spans the price
-            # catalogue too, so the filter is what keeps a metered id out.
-            creds = tf_mod.load_credentials()
-            if creds is None:
-                return None, "no key — set one with /tryflama-api-setup <key>"
-            return tf_mod.usable_free_models(creds[0])
         if kind == "dashpacket":
             # Key-gated, like TryFlama's: the Models route answers 403 with no
             # credential and 401 with a wrong one, so there is nothing to list
@@ -7919,12 +7345,6 @@ class ZimZillaApp(App):
             # the paid lanes, which answer 200 and spend Theos.
             creds = deepcode_mod.load_credentials()
             return deepcode_mod.usable_free_models(creds[0] if creds else "")
-        if kind == "flex":
-            # No key and no fetch: the playground publishes no catalog, so this
-            # is the module's declared list. `usable_free_models` filters it to
-            # the chat-capable ids, which is what keeps PaddleOCR-VL out of a
-            # picker that would otherwise offer an OCR model as a chat one.
-            return flex_mod.usable_free_models()
         if kind == "tokenharbour":
             creds = th_mod.load_credentials()
             if creds is None:
@@ -7936,15 +7356,6 @@ class ZimZillaApp(App):
             # be pinned, because the router's trust floor refuses free peers on
             # its own — see the module header.
             return as_mod.usable_free_models()
-        if kind == "logfare":
-            # Logfare's catalog is a health feed — it carries no pricing at all,
-            # so there is no free tier to filter to. Reported as an empty list
-            # it would read as "nothing is free right now", which is a claim
-            # about the upstream that is simply not true; say what is actually
-            # the case instead.
-            return None, ("Logfare publishes no pricing — its catalog is a "
-                          "health feed, so there is no free list to show. "
-                          "Use /logfare-models for what it serves.")
         return None, f"no catalog for {kind}"
 
     def _show_models(self, kind: str, models, err: str) -> None:
@@ -7956,7 +7367,6 @@ class ZimZillaApp(App):
                  "unrestricted": "UNRESTRICTED.SH", "respan": "RESPAN",
                  "numes": "NUMES", "crownllm": "CROWNLLM",
                  "kenari": "KENARI",
-                 "tryflama": "TRYFLAMA",
                  "dashpacket": "PACKET.AI TOKEN FACTORY",
                  "sybil": "SYBIL",
                  "aihubmix": "AIHUBMIX", "beatapi": "BEATAPI",
@@ -7966,11 +7376,10 @@ class ZimZillaApp(App):
                  "wandb": "WANDB.AI",
                  "inferx": "INFERX",
                  "inferbase": "INFERBASE",
-                 "flex": "FLEX PLAYGROUND",
                  "gemini": "GOOGLE GEMINI",
                  "moonmath": "ZRO (MOONMATH.AI)",
                  "coarena": "COARENA",
-                 "tokenharbour": "TOKENHARBOUR", "logfare": "LOGFARE",
+                 "tokenharbour": "TOKENHARBOUR",
                  "antseed": "ANTSEED", "deepai": "DEEPAI CODE"}.get(kind, kind.upper())
         t = Text()
         # The heading is source-aware, because "FREE MODELS" is a claim and it
@@ -8031,19 +7440,6 @@ class ZimZillaApp(App):
                     "now — not that the source is broken.\n  Numes holds an "
                     "upper bound per request, so the account needs a funded\n"
                     "  balance even for a $0 model)\n", style=p.dim)
-            if kind == "tryflama":
-                t.append(
-                    "  (only free ids that can call a tool are listed. Free is "
-                    "one of four\n  measured things: a :free or -free suffix, "
-                    "the bare ids free / free-ai,\n  the site's Unlimited "
-                    "badge, or a published price of 0 in AND 0 out in\n  its "
-                    "/api/models catalogue — which is where the deepseek ids "
-                    "come from,\n  since they carry no suffix at all. The chat "
-                    "catalogue is key-gated, so\n  this needs a key; an empty "
-                    "list means no free tools-capable model is\n  on offer "
-                    "right now — not that the source is broken. Free models "
-                    "are\n  provider-paced: a 429 is the provider, not the "
-                    "key)\n", style=p.dim)
             if kind == "respan":
                 t.append(
                     "  (only models the public catalogue prices at $0 in AND $0 "
@@ -8102,13 +7498,6 @@ class ZimZillaApp(App):
                     "covers is key-gated — so an empty\n  list here means "
                     "neither route answered, not that nothing is free)\n",
                     style=p.dim)
-            if kind == "flex":
-                t.append(
-                    "  (the catalog is declared, not fetched: the playground "
-                    "has no Models\n  route — /api/playground/models answers "
-                    "404 and /v1/models is the\n  authenticated API's. An "
-                    "empty list here would mean the module failed to\n  "
-                    "import, not that the playground is down)\n", style=p.dim)
             if kind == "moonmath":
                 t.append(
                     "  (the catalog is public and live. 'free' here is the Free "
@@ -8220,24 +7609,6 @@ class ZimZillaApp(App):
                 "at the time\n  of writing. Prices are in IDR per 1M tokens, but "
                 "a free model is\n  not billed; the free quota is RPM-limited. "
                 "A paid id cannot be selected\n", style=p.dim)
-        if kind == "tryflama":
-            t.append(
-                "  free = a :free or -free suffix, the bare ids free / free-ai, "
-                "the site's\n  Unlimited badge, or a published price of 0 in AND "
-                "0 out · 40 of 54 API\n  entries and 26 of them tools-capable on "
-                "2026-12-01. The suffix alone\n  was the whole rule until then, "
-                "which is why the deepseek ids — no\n  suffix, priced 0, badged "
-                "Unlimited — were missing from this list\n", style=p.dim)
-            t.append(
-                "  tools-capable only: a free model that cannot call a tool "
-                "cannot drive\n  this harness's agent loop, so it is not "
-                "offered here — /tryflama-models\n  shows the whole free set "
-                "and marks the ones without tools\n", style=p.dim)
-            t.append(
-                "  the free tier is provider-paced, not per-key: a 429 says "
-                "the provider\n  behind that model is busy, and the same id "
-                "answers minutes later. Try\n  another free model rather than "
-                "replacing the key\n", style=p.dim)
         if kind == "dashpacket":
             t.append(
                 "  every chat model the endpoint serves is listed, tools-capable "
@@ -8390,30 +7761,6 @@ class ZimZillaApp(App):
                 "  ids go on the wire unchanged, and the window comes from "
                 "InferX's own\n  catalog page (the API sends none); an id it "
                 "does not list plans against 256K\n", style=p.dim)
-        if kind == "flex":
-            # The three limits are the whole reason this screen exists: they are
-            # enforced by the playground, they are not negotiable, and a reader
-            # who does not know them will read a trimmed history or a missing
-            # tool call as a harness bug.
-            t.append(
-                "  free = there is no account: the playground is "
-                "unauthenticated, so nothing\n  is billed and no key exists to "
-                "set\n", style=p.dim)
-            t.append(
-                f"  at most {flex_mod.MAX_MESSAGES} messages, system included, "
-                f"and {flex_mod.MAX_MESSAGE_CHARS}\n  characters in the last "
-                "one — the harness trims history and the tail to fit,\n  so a "
-                "long session loses its oldest turns rather than failing\n",
-                style=p.dim)
-            t.append(
-                "  no tool calls: a tools array is accepted and the model "
-                "answers with a\n  call-shaped string in ordinary content, "
-                "never delta.tool_calls[] — so this\n  route cannot drive the "
-                "tool loop, and it is a chat route only\n", style=p.dim)
-            t.append(
-                "  a busy playground answers 200 with a rate_limit frame rather "
-                "than a 429;\n  the transport maps it back to a 429 so the "
-                "retry policy backs off and retries\n", style=p.dim)
         self.query_one(ChatPane).write_block(t)
         self._refresh_model_choices()
 
@@ -9957,8 +9304,7 @@ class ZimZillaApp(App):
             return
         if image_mod.credentials(self.cfg) is None:
             self._sys_line(
-                "no image route — store a Logfare key with "
-                "/logfare-api-setup <key>", warn=True)
+                "no image route — store an image key first", warn=True)
             return
         if self.busy:
             self._sys_line("harness is busy — Ctrl+C to interrupt", warn=True)
@@ -12686,8 +12032,6 @@ class ZimZillaApp(App):
             ("/theme", "switch palette", "theme"),
             ("/zim-source", "upstream sources and status", "zim-source"),
             ("/zim-tokenharbour", "switch upstream to TokenHarbour", "zim-tokenharbour"),
-            ("/tokenjuice-api-setup", "your own Token Juice key, or the shared one",
-             "tokenjuice-api-setup"),
             ("/zim-openrouter", "switch upstream to OpenRouter", "zim-openrouter"),
             ("/zim-unorouter", "switch upstream to UnoRouter", "zim-unorouter"),
             ("/zim-respan", "switch upstream to Respan — free models only",
@@ -12723,11 +12067,6 @@ class ZimZillaApp(App):
             ("/crownllm-models", "the free CrowLLM catalogue", "crownllm-models"),
             ("/kenari-api-setup", "store your Kenari key", "kenari-api-setup"),
             ("/kenari-models", "the free Kenari catalogue", "kenari-models"),
-            ("/zim-tryflama", "switch upstream to TryFlama — free models only",
-             "zim-tryflama"),
-            ("/tryflama-api-setup", "store your TryFlama key",
-             "tryflama-api-setup"),
-            ("/tryflama-models", "the free TryFlama catalogue", "tryflama-models"),
             ("/zim-dashpacket", "switch upstream to Packet.ai Token Factory",
              "zim-dashpacket"),
             ("/dashpacket-api-setup", "store your Packet.ai key",
@@ -12787,23 +12126,15 @@ class ZimZillaApp(App):
              "zim-inferbase"),
             ("/zim-gemini", "switch upstream to Google Gemini (direct, free AI Studio tier)",
              "zim-gemini"),
-            ("/zim-flex", "switch upstream to the Flex playground — no key, chat only",
-             "zim-flex"),
             ("/inferbase-api-setup", "store your Inferbase API key",
              "inferbase-api-setup"),
             ("/inferbase-models", "the live catalog — every model, priced, free band first",
              "inferbase-models"),
-            ("/flex-models", "the playground's twelve models and its three hard limits",
-             "flex-models"),
             ("/zim-deepseek", "talk DeepSeek on wandb.ai inference — fast and free (operator key)",
              "zim-deepseek"),
             ("/zim-wanbd", "talk wandb.ai inference with your own key",
              "zim-wanbd"),
             ("/models", "free models of an upstream — /models [source]", "models"),
-            ("/logfare-api-setup", "use your own Logfare key (none ships)",
-             "logfare-api-setup"),
-            ("/logfare-models", "fetch the live catalog; show what is up",
-             "logfare-models"),
             ("/ldxhub-api-setup", "store your LDXHub API key",
              "ldxhub-api-setup"),
             ("/ldxhub-models", "LDXHub models/engines — pick the default per service",
