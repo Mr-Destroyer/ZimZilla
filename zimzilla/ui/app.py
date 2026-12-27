@@ -1167,16 +1167,31 @@ class ZimZillaApp(App):
         width: 100%;
         height: 1fr;
     }
+    /* The left column is a *stack*: the loop rail on top, the todo rail under
+       it. The column owns the width — the rails fill it — so the two share one
+       edge against the transcript and a drag on either rail's border resizes
+       both. `auto` cannot be used here: with children at `100%` it is
+       circular and collapses to nothing. */
     #left-rails {
-        width: auto;
+        width: 26;
         height: 1fr;
     }
+    /* `100%`, not `1fr`: a fractional width inside this column resolves
+       against the *screen*, which is how the rails once took the whole
+       terminal and pushed the transcript off the right edge. */
+    #left-rails > LoopRail, #left-rails > TodoRail {
+        width: 100%;
+    }
     /* Below ~100 cols the rails are hidden by on_resize and the layout is
-       today's two-pane shell. The transcript is never the thing that shrinks. */
-    Screen.narrow LoopRail, Screen.narrow TodoRail, Screen.narrow TelemetryRail { display: none; }
+       today's two-pane shell. The transcript is never the thing that shrinks.
+       The column goes with them: hiding only the rails would leave an empty
+       column holding its width and the transcript would still be squeezed. */
+    Screen.narrow LoopRail, Screen.narrow TodoRail, Screen.narrow TelemetryRail,
+    Screen.narrow #left-rails { display: none; }
     /* The focus toggle hides both rails and gives the whole row to the
        harness. The image/zim panes stay: they are content, not chrome. */
-    Screen.focus-mode LoopRail, Screen.focus-mode TodoRail, Screen.focus-mode TelemetryRail { display: none; }
+    Screen.focus-mode LoopRail, Screen.focus-mode TodoRail, Screen.focus-mode TelemetryRail,
+    Screen.focus-mode #left-rails { display: none; }
     /* ZimPane stays up on a narrow terminal: the operator opened it on
        purpose, and close/minimize/resize are how they put it away. */
     #bottom-dock {
@@ -1442,7 +1457,7 @@ class ZimZillaApp(App):
         yield HeaderBar(self.palette, self.cfg.display_model, str(self.cfg.workdir),
                         self.cfg.unsafe, self.theme_name, mode=self.cfg.mode)
         with Horizontal(id="main"):
-            with Vertical(id="left-rails"):
+            with Vertical(id="left-rails", classes="-rail-column"):
                 yield LoopRail(self.palette)
                 yield TodoRail(self.palette)
             yield ChatPane(self.palette, rain=self.rain_on)

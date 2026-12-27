@@ -97,6 +97,19 @@ def _transcript(app) -> str:
     return "\n".join(s.text for s in app.query_one("#transcript").lines)
 
 
+def _unwrapped(app) -> str:
+    """The transcript with its line wrapping undone.
+
+    A system line is wrapped to the transcript's width, so a phrase can be
+    split across two lines — "compacting history" / "automatically" — and a
+    substring test on the raw lines then fails for a reason that has nothing
+    to do with the behaviour under test. The rails are resizable, so the wrap
+    column is not a constant either. Joining the lines back up makes the
+    assertion about the message rather than about where it happened to break.
+    """
+    return " ".join(_transcript(app).split())
+
+
 async def _settle(pilot, app, rounds: int = 200) -> None:
     for _ in range(rounds):
         await pilot.pause()
@@ -177,7 +190,7 @@ async def test_the_animation_runs_and_cleans_up(wd: Path) -> None:
             check("ui: the gauge is folding", gauge.compacting is True)
 
         await _settle(pilot, app)
-        blob = _transcript(app)
+        blob = _unwrapped(app)
         check("ui: the compaction ran once", len(compacted) == 1, str(compacted))
         check("ui: the compaction was announced in the transcript",
               "compacting history automatically" in blob, blob[-600:])

@@ -83,7 +83,20 @@ class RailResizeMixin:
     def _apply_rail_width(self, width: int) -> None:
         width = max(self.MIN_WIDTH, min(self.MAX_WIDTH, int(width)))
         self._rail_width = width
-        self.styles.width = width
+        self._resize_target().styles.width = width
+
+    def _resize_target(self):
+        """The widget whose width a drag on this rail actually sets.
+
+        The left rails are stacked in one column, so dragging either edge has
+        to resize the *column*: setting only the rail's own width would leave
+        the two rails at different widths and put a ragged edge against the
+        transcript. A rail that is not in a column resizes itself.
+        """
+        parent = self.parent
+        if parent is not None and parent.has_class("-rail-column"):
+            return parent
+        return self
 
     def on_mouse_down(self, event: MouseDown) -> None:
         if event.button != 1 or not self._rail_handle_at(event.offset):
@@ -136,7 +149,12 @@ class LoopRail(RailResizeMixin, Static):
     DEFAULT_CSS = """
     LoopRail {
         width: 14;
-        height: 100%;
+        /* `auto`, not 100%: the loop rail is the top half of the left column
+           and must be exactly as tall as its cycle diagram. At 100% it claims
+           the whole column and pushes the todo rail out of the layout
+           entirely — the todo rail then renders below the screen and is
+           invisible, which is what "I can't see the todo section" was. */
+        height: auto;
         padding: 0 1;
         border-right: heavy $secondary;
     }
@@ -316,9 +334,16 @@ class TodoRail(RailResizeMixin, Static):
     DEFAULT_CSS = """
     TodoRail {
         width: 26;
-        height: 100%;
+        /* The todo rail takes whatever height the loop rail leaves in the
+           left column. It is the half that grows: a long list scrolls here
+           rather than pushing the loop rail off the top. */
+        height: 1fr;
         padding: 0 1;
         border-right: heavy $secondary;
+        /* The two rails share a column, so without a rule between them the
+           loop's trail glyphs run straight into the TODOS heading and the
+           stack reads as one panel. */
+        border-top: heavy $secondary;
     }
     TodoRail.-resizing {
         border-right: heavy $accent;

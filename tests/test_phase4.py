@@ -2019,11 +2019,15 @@ def test_default_model(wd: Path) -> None:
           DEFAULT_MODEL in PRICING and PRICING[DEFAULT_MODEL] != DEFAULT_PRICE,
           f"{PRICING.get(DEFAULT_MODEL)}")
 
-    from zimzilla.sources import LOGFARE_MODELS
+    # Logfare was retired as a source (59ff24b), so the "Logfare serves it"
+    # assertion has no subject. What still matters is that the shipped default
+    # is a model some declared source actually offers — a default that no
+    # route serves is a first run that cannot answer.
+    from zimzilla.sources import MODELS_BY_KEY
 
-    check("default model: Logfare actually serves it",
-          DEFAULT_MODEL in LOGFARE_MODELS,
-          f"{len(LOGFARE_MODELS)} served")
+    serving = [k for k, v in MODELS_BY_KEY.items() if DEFAULT_MODEL in v]
+    check("default model: a declared source actually serves it",
+          bool(serving), f"served by {serving or 'nothing'}")
 
     # from_env prefers ZIMZILLA_MODEL, then ANTHROPIC_MODEL, then the
     # constant. The profile exports ANTHROPIC_MODEL, so in a real session the

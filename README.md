@@ -3931,6 +3931,7 @@ python tests/test_connect.py       # /connect — bridge generation, MCP handsha
 python tests/test_voice.py         # launch greeting, idle recap, redaction, wiring
 python tests/test_memory_usage.py  # operator memory + persistent /usage ledger
 python tests/test_focus_mode.py    # header ⛶ toggle — hide/restore rails, reflow
+python tests/test_rails_layout.py  # the stacked left rails — geometry, drag, narrow/focus
 python tests/test_zimsuite.py      # proxy history, repeater tool, workbench screen
 python tests/test_sandbox_default.py  # --sandbox is opt-in; default is unrestricted
 python tests/test_discord_rpc.py   # Discord presence payload, profile, logo, wiring
