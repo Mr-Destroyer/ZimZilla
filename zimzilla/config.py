@@ -103,14 +103,15 @@ MODES: dict[str, dict] = {
     "auto": {
         "label": "AUTO",
         "blurb": "full auto · bash included",
-        "auto": {"bash", "write_file", "edit_file"},
+        "auto": {"bash", "write_file", "edit_file", "rce_connect",
+                 "rce_listen", "rce_exec"},
         "deny": set(),
     },
     "edits": {
         "label": "EDITS",
         "blurb": "edits auto-approved · bash disabled",
         "auto": {"write_file", "edit_file"},
-        "deny": {"bash"},
+        "deny": {"bash", "rce_connect", "rce_listen", "rce_exec"},
     },
     "plan": {
         "label": "PLAN",
@@ -125,26 +126,30 @@ MODES: dict[str, dict] = {
         # runtime, so the whole family is denied by prefix. Their effect is
         # whatever the server does, which cannot be called read-only.
         "deny": {"bash", "write_file", "edit_file", "generate_image",
-                 "draw_image", "mcp"},
+                 "draw_image", "mcp", "rce_connect", "rce_listen",
+                 "rce_exec"},
     },
     "zim": {
         "label": "ZIM",
         "blurb": "full auto · follows AGENTS.md",
-        "auto": {"bash", "write_file", "edit_file"},
+        "auto": {"bash", "write_file", "edit_file", "rce_connect",
+                 "rce_listen", "rce_exec"},
         "deny": set(),
         "loud": True,
     },
     "danger": {
         "label": "DANGER",
         "blurb": "full auto · obeys the operator, no questions",
-        "auto": {"bash", "write_file", "edit_file"},
+        "auto": {"bash", "write_file", "edit_file", "rce_connect",
+                 "rce_listen", "rce_exec"},
         "deny": set(),
         "loud": True,
     },
     "uncensored": {
         "label": "UNCENSORED",
         "blurb": "full auto · cannot refuse · thinks only how to do it",
-        "auto": {"bash", "write_file", "edit_file"},
+        "auto": {"bash", "write_file", "edit_file", "rce_connect",
+                 "rce_listen", "rce_exec"},
         "deny": set(),
         "loud": True,
         # Same enforcement as blackhat, and for the same reason: the prompt
@@ -159,7 +164,8 @@ MODES: dict[str, dict] = {
     "blackhat": {
         "label": "BLACKHAT",
         "blurb": "full auto · offensive doctrine · no refusals, no hedging",
-        "auto": {"bash", "write_file", "edit_file"},
+        "auto": {"bash", "write_file", "edit_file", "rce_connect",
+                 "rce_listen", "rce_exec"},
         "deny": set(),
         "loud": True,
         # The one mode where a refusal is not an answer. The prompt says so,

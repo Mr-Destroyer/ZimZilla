@@ -97,6 +97,7 @@ from .web import WaveWeb
 from .suiteui import SuiteScreen
 from .widgets import (ChatPane, HeaderBar, ImagePane, PromptInput,
                       StatusBar, ZimPane)
+from .rcepane import RCEPane
 
 
 #: What `/zim-opencode` says while it works. Deliberately no counts: how many
@@ -906,6 +907,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/usage [reset]", "all-time usage — models, sources, tokens, daily graph"),
         ("/memory [add|forget|clear]", "what ZimZilla remembers about you"),
         ("/todos", "the model's todo list — what it is working on and what is done"),
+        ("/rce [sessions]", "the shared remote shell — toggle the pane, or list sessions"),
         ("/update", "check the upstream and fast-forward onto new commits"),
     ]),
     ("upstreams", "UPSTREAMS", "where the tokens come from", [
@@ -1468,6 +1470,7 @@ class ZimZillaApp(App):
                 yield TodoRail(self.palette)
             yield ChatPane(self.palette, rain=self.rain_on)
             yield ImagePane(self.palette)
+            yield RCEPane(self.palette)
             yield ZimPane(self.palette)
             yield TelemetryRail(self.palette, total_context=self.cfg.context_window)
         with Vertical(id="bottom-dock"):
@@ -1955,6 +1958,38 @@ class ZimZillaApp(App):
             self._toggle_focus()
             event.stop()
 
+    def on_rce_pane_submitted(self, event: RCEPane.Submitted) -> None:
+        """The operator pressed enter in the RCE pane — run it on the target.
+
+        The manager is blocking (urllib for a webshell, a socket for a reverse
+        shell), so this goes on a worker thread and the journal comes back
+        through the subscription the pane already has. Nothing is painted here.
+        """
+        command = (event.command or "").strip()
+        if not command:
+            return
+        manager = self._rce_manager()
+        if manager is None:
+            return
+        if not manager.current:
+            self._sys_line("rce: no session — connect a webshell or start a "
+                           "listener first", warn=True)
+            return
+        self._rce_attach_subscription()
+        self._rce_run_operator_command(command)
+
+    @work(exclusive=False, thread=True)
+    def _rce_run_operator_command(self, command: str) -> None:
+        """Execute an operator command off the UI thread."""
+        manager = self._rce_manager()
+        if manager is None:
+            return
+        try:
+            manager.execute(self.cfg, command, source="operator")
+        except Exception as e:  # noqa: BLE001 - a failed command must not kill the pane
+            self.call_from_thread(
+                self._sys_line, f"rce: {e}", True)
+
     def _toggle_focus(self) -> None:
         """Hide both side rails, or bring them back; the middle keeps its width."""
         screen = self.screen
@@ -2393,6 +2428,13 @@ class ZimZillaApp(App):
             pane_info = (ev.get("meta") or {}).get("image_pane")
             if pane_info:
                 self._show_image_pane(pane_info)
+            # The remote shell. Every rce_* tool result carries this, so the
+            # pane opens the moment a session exists and refreshes on every
+            # command — the operator is looking at the same journal the model
+            # is writing to, without asking for it.
+            rce_info = (ev.get("meta") or {}).get("rce_pane")
+            if rce_info:
+                self._show_rce_pane(rce_info)
             if tele is not None:
                 tele.note_result(ev["name"], not ev["is_error"])
             if loop is not None:
@@ -2817,6 +2859,119 @@ class ZimZillaApp(App):
         except Exception:  # noqa: BLE001 - before compose, or tearing down
             return None
 
+    # ---- rce pane ---------------------------------------------------------
+    def _rce_pane(self) -> RCEPane | None:
+        try:
+            return self.query_one(RCEPane)
+        except Exception:  # noqa: BLE001 - before compose, or tearing down
+            return None
+
+    def _rce_manager(self):
+        """The one manager the tools and this pane share. None if it cannot load."""
+        try:
+            from .. import rce as rce_mod
+            return rce_mod.manager_for(self.cfg)
+        except Exception as e:  # noqa: BLE001 - a broken pane must not kill a turn
+            self._sys_line(f"rce: {type(e).__name__}: {e}", warn=True)
+            return None
+
+    def _show_rce_pane(self, info: dict) -> None:
+        """Open or refresh the remote shell from an ``rce_*`` tool result.
+
+        Three actions, all of them from the tool's own meta:
+
+        ``show``    — a session was opened or selected: make the pane visible,
+                      point it at that session, and repaint its journal from
+                      the manager so a pane re-opened mid-engagement is not
+                      blank.
+        ``refresh`` — a list/close/history call: repaint, do not re-open. The
+                      operator closed the pane on purpose; a ``rce_sessions
+                      list`` should not undo that.
+        """
+        pane = self._rce_pane()
+        if pane is None:
+            return
+        action = str(info.get("action") or "show")
+        try:
+            if action == "show":
+                session = info.get("session") or {}
+                pane.show(session, history=self._rce_history_events(),
+                          width=info.get("width"))
+                if session:
+                    self._rce_attach_subscription()
+                    self._sys_line(
+                        f"rce session {session.get('id')} — "
+                        f"{session.get('kind')} · {session.get('target')}   "
+                        "(type in the pane · esc closes it)", ok=True)
+                return
+            # refresh: repaint the journal only where it is already on screen.
+            # `show` would re-add the visible class and undo the operator's
+            # close — a `rce_sessions list` must not re-open a pane they put
+            # away. The journal itself is still refreshed, so the data is
+            # current the moment they reopen it.
+            if pane.has_class("visible"):
+                pane.refresh_journal(self._rce_history_events())
+        except Exception as e:  # noqa: BLE001 - a broken pane must not kill a turn
+            self._sys_line(f"rce pane: {type(e).__name__}: {e}", warn=True)
+
+    def _rce_history_events(self) -> list[dict]:
+        """The manager's journal, as the pane paints it."""
+        manager = self._rce_manager()
+        if manager is None:
+            return []
+        try:
+            return manager.history(after=0, limit=RCEPane.MAX_LINES)
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _rce_attach_subscription(self) -> None:
+        """Route the manager's live events into the pane, once per session.
+
+        ``subscribe`` is on the manager, not the pane, so this is idempotent:
+        a second attach for the same manager is a no-op, which matters because
+        every ``rce_connect`` would otherwise add another callback and paint
+        each event twice.
+        """
+        manager = self._rce_manager()
+        pane = self._rce_pane()
+        if manager is None or pane is None:
+            return
+        marker = "_rce_ui_hooked"
+        if getattr(manager, marker, False):
+            return
+        setattr(manager, marker, True)
+
+        def paint(event) -> None:
+            # The manager records on whatever thread ran the command — the
+            # model's tool goes through a worker thread. Textual must be
+            # touched on the UI thread only, and the app is the only thing
+            # that knows which thread that is.
+            payload = event.to_dict() if hasattr(event, "to_dict") else dict(event)
+            try:
+                self.call_from_thread(self._rce_paint_event, payload)
+            except Exception:  # noqa: BLE001 - tearing down, or no loop yet
+                pass
+
+        try:
+            manager.subscribe(paint)
+        except Exception:  # noqa: BLE001
+            setattr(manager, marker, False)
+
+    def _rce_paint_event(self, payload: dict) -> None:
+        """Paint one live event; also keep the header's cwd/session current."""
+        pane = self._rce_pane()
+        if pane is None:
+            return
+        pane.note_event(payload)
+        if payload.get("kind") == "session":
+            manager = self._rce_manager()
+            if manager is not None:
+                current = manager.current
+                for session in manager.list_sessions():
+                    if session.get("id") == current:
+                        pane.set_session(session)
+                        break
+
     def _show_image_pane(self, info: dict) -> None:
         """Open or update the viewer from a ``show_image`` tool result."""
         pane = self._image_pane()
@@ -3139,6 +3294,7 @@ class ZimZillaApp(App):
             "discord-rpc": lambda a: self._cmd_discord_rpc(a),
             "team": lambda a: self._cmd_team(a),
             "todos": lambda a: self._cmd_todos(a),
+            "rce": lambda a: self._cmd_rce(a),
             "update": lambda a: self._cmd_update(a),
             "see": lambda a: self._cmd_see(a),
             "osint": lambda a: self._cmd_osint(a),
@@ -4383,6 +4539,56 @@ class ZimZillaApp(App):
                     t.append(f" — {item['note']}", style=p.dim)
                 t.append("\n")
         self.query_one(ChatPane).write_block(t)
+
+    def _cmd_rce(self, args=None) -> None:
+        """Show or toggle the remote shell pane.
+
+        ``/rce`` toggles it; ``/rce sessions`` lists the live ones. The pane
+        itself is opened for you the moment a session exists — this command is
+        for putting it away and bringing it back, and for seeing what is open
+        when it is closed.
+        """
+        manager = self._rce_manager()
+        if manager is None:
+            return
+        arg = (args[0].lower() if args else "")
+        pane = self._rce_pane()
+        if arg == "sessions":
+            p = self.palette
+            t = Text()
+            t.append("  RCE SESSIONS\n\n", style=f"bold {p.accent}")
+            sessions = manager.list_sessions()
+            if not sessions:
+                t.append("  (none)\n", style=p.dim)
+            for s in sessions:
+                live = s.get("active")
+                mark = "●" if live else "○"
+                style = p.accent if s.get("id") == manager.current else p.primary
+                t.append(f"  {mark} ", style=p.glow if live else p.red)
+                t.append(f"{s.get('id', '?')}", style=f"bold {style}")
+                t.append(f"  {s.get('kind', '?')}  {s.get('target', '')}",
+                         style=p.dim)
+                t.append("\n")
+            self.query_one(ChatPane).write_block(t)
+            return
+        if pane is None:
+            self._sys_line("rce pane is not available in this layout", warn=True)
+            return
+        if pane.has_class("visible"):
+            pane.hide()
+            self._sys_line("rce pane hidden — /rce brings it back", ok=True)
+            return
+        session = {}
+        for s in manager.list_sessions():
+            if s.get("id") == manager.current:
+                session = s
+                break
+        pane.show(session, history=self._rce_history_events())
+        if session:
+            self._rce_attach_subscription()
+        self._sys_line(
+            f"rce pane open — {len(manager.list_sessions())} session(s), "
+            f"current {manager.current or '(none)'}", ok=True)
 
     def _cmd_update(self, args=None) -> None:
         """Check the upstream and fast-forward onto it if there are new commits.
@@ -12474,6 +12680,8 @@ class ZimZillaApp(App):
             ("/mcp", "connect MCP servers — their tools join the tool set", "mcp"),
             ("/connect", "generate an MCP bridge for an app — Kdenlive, desktop apps",
              "connect"),
+            ("/rce", "the shared remote shell — toggle the pane, or list sessions",
+             "rce"),
             ("/team", "fan the task out across parallel agents", "team"),
             ("/see", "open a page in a real browser — screenshots, video, comments",
              "see"),

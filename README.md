@@ -1020,6 +1020,11 @@ the file up too.
 | `show_image` | no | Display an image to **you** in a resizable image pane the model can open and update. |
 | `watch_video` | no | Pull a video's metadata and thumbnail, and sample frames from the opening seconds. |
 | `generate_image` | no | Generate an image from a prompt and save it under `images/` (needs a Logfare key). |
+| `rce_connect` | in some modes | Open a shared remote shell — a webshell URL, DVWA's exec form, or a listener for a reverse shell. See [The RCE pane](#the-rce-pane). |
+| `rce_exec` | in some modes | Run a command on the **target** through the current shared session. |
+| `rce_listen` | in some modes | Start a real local TCP listener for a reverse shell. |
+| `rce_sessions` | no | List / select / close shared RCE sessions. |
+| `rce_history` | no | Read the shared RCE journal, including what the operator typed. |
 | `mcp_<server>_<tool>` | **yes** | Any tool from a connected MCP server. See [MCP](#mcp). |
 
 When a mode makes a tool ask first, you get a modal showing the exact command
@@ -2302,6 +2307,7 @@ startup and then ignored. Rename it to `allow.yaml` or `out-of-scope.yaml`.
 | `/discord-rpc [id\|on\|off\|asset\|logo]` | show ZimZilla on your Discord profile |
 | `/effort [low\|medium\|high\|off]` | how hard the model thinks — `reasoning_effort`, or a thinking budget, per protocol |
 | `/panes` | re-open this session under tmux — `ctrl+b h`/`v` split |
+| `/rce [sessions]` | the shared remote shell — toggle the pane, or list the sessions |
 | `/zim-opencode [--model id] [--refresh] [-- args]` | open **opencode** in this terminal behind a fresh rotating IP — free models, no account, nothing global |
 | `/save [name]` | write the session to disk |
 | `/load [name]` | restore a session |
@@ -2595,6 +2601,68 @@ then show the operator what you found.
 
 The pane lives in `~/.zimzilla`'s UI only; it writes nothing to the working
 tree. URL fetches go through the scope guard before the image is downloaded.
+
+---
+
+## The RCE pane
+
+One remote shell that the operator and the model both drive. The model opens a
+session with the `rce_*` tools; the pane appears beside the transcript and from
+then on the operator types into it directly.
+
+```
+rce_connect  url=http://target/uploads/shell.php?cmd=   (a webshell)
+rce_connect  url=http://dvwa/vulnerabilities/exec/  kind=dvwa
+rce_listen   port=4444                                   (reverse shell)
+rce_exec     command="uname -a"
+```
+
+| Control | Action |
+|---|---|
+| type + `Enter` | run that command on the target |
+| `[` / `]` | narrow / widen the pane |
+| drag the left edge | resize it |
+| `Ctrl+L` | clear the pane's view of the journal |
+| `Esc` | close the pane (the session stays open) |
+
+**They share one journal, and that is the whole feature.** The operator's
+command and the model's command are the same event, recorded once, by the same
+manager (`rce.py`) — so neither side is ever working from a stale picture:
+
+```diagram
+  operator types ──┐
+                   ├──► RCEManager.execute ──► journal.jsonl
+  model rce_exec ──┘         │
+                             ├─► subscription ──► pane paints it
+                             └─► Agent._rce_context ──► next prompt
+                                                  (source=operator only;
+                                                   the model's own output
+                                                   already arrived as a
+                                                   tool_result)
+```
+
+So when you run `id` in the pane while the model is thinking, its next round
+carries an `[RCE PANE …]` block with that command and its output. And when the
+model runs something, the pane paints it as it happens. A reverse shell that
+pushes output nobody asked for arrives the same way.
+
+The head of the pane (id, transport, target, cwd, alive dot) is repainted on
+every session event; the footer carries the keys.
+
+- `/rce` toggles the pane, `/rce sessions` lists every session the manager
+  holds, including closed ones.
+- A `rce_sessions list` **refreshes** the pane without re-opening it, so the
+  model listing sessions cannot undo your `Esc`.
+- Transports are blocking (urllib, sockets) and run on worker threads; the
+  journal is the only thing that reaches the UI thread.
+- The three tools that *act* on a target (`rce_connect`, `rce_listen`,
+  `rce_exec`) are gated exactly as `bash` is — auto in the full-auto modes,
+  denied in `plan` and `edits`. `rce_sessions` and `rce_history` are ungated,
+  the same way `grep` and `list_dir` are.
+- The command is wrapped in unique markers, so the pane gets clean output and
+  the real remote exit status rather than a webshell's page around it. A
+  standalone `cd` persists across HTTP requests; a compound one
+  (`cd /tmp && ls`) deliberately does not move the recorded cwd.
 
 ---
 
@@ -3845,6 +3913,10 @@ zimzilla/                     the package
   images.py                   image attachments — read, fit, hand to either protocol
   browser.py                  /see, browse, watch_video — Chromium, screenshots, frames
   ui/imageview.py             the image pane's half-block/pixel renderer
+  rce.py                      the shared remote shell — sessions, journal,
+                              webshell/DVWA/reverse transports
+  ui/rcepane.py               the RCE pane — one shell the operator and the
+                              model both drive, through the same journal
   voice.py                    launch greeting and idle recap (Edge TTS / mpv)
   memory.py                   local operator facts — name, likes, preferences
   usage.py                    persistent per-turn usage ledger
@@ -3927,6 +3999,7 @@ python tests/test_kenari.py        # /zim-kenari — pricing.free-only catalogue
 python tests/test_tryflama.py      # /zim-tryflama — four free spellings, price map, provider pacing
 python tests/test_dashpacket.py    # /zim-dashpacket — key-gated catalogue, 403 vs 401, no price
 python tests/test_image_pane.py    # show_image — half-block renderer, pane controls, tool
+python tests/test_rce_pane.py      # the shared RCE pane — journal, pane, sharing, gate
 python tests/test_connect.py       # /connect — bridge generation, MCP handshake, Kdenlive render
 python tests/test_voice.py         # launch greeting, idle recap, redaction, wiring
 python tests/test_memory_usage.py  # operator memory + persistent /usage ledger

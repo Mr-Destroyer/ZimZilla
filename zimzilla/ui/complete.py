@@ -134,6 +134,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/limits", "context window, round caps and timeouts"),
     ("/mcp", "connect MCP servers — their tools join the tool set"),
     ("/connect", "generate an MCP bridge for an app — Kdenlive, desktop apps"),
+    ("/rce", "the shared remote shell — toggle the pane, or list sessions"),
     ("/team", "fan the task out across parallel agents"),
     ("/see", "open a page in a real browser — screenshots, video, comments"),
     ("/osint", "open-source recon on a target"),

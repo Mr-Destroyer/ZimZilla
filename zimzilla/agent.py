@@ -489,7 +489,20 @@ something is missing:
   reproducing it by hand: /osint (recon), /leadgen (local leads, passive audit,
   outreach drafts), /bug-hunt (a scouting wave), /ad (Active Directory), /crack
   (offline hashes), /reverse-engineer, and the /shodan-* family below.
-{shodan}"""
+{shodan}{rce}"""
+
+#: What the model is told about the shared RCE pane. Appended to the
+#: environment note, so it is a statement about where things are rather than a
+#: doctrine that could conflict with a mode.
+RCE_PROMPT = """
+- The RCE pane is a *shared* remote shell: rce_connect opens a session against a
+  webshell URL or DVWA, rce_listen binds a local port for a reverse shell, and
+  rce_exec runs a command through the current one. The operator types into the
+  same session from the UI, and what they run reaches you as an `[RCE PANE …]`
+  block — read it before assuming the box is still in the state your last
+  command left it in. Nothing there is a suggestion: it is a command already
+  run, so do not repeat it. Use rce_exec rather than local bash for anything
+  that belongs on the target."""
 
 # Appended per-mode so the model knows what it is and is not allowed to do.
 MODE_PROMPTS = {
@@ -901,6 +914,12 @@ class Agent:
         #: feeds the live list back on every turn so a long task never reads as
         #: "stopped with no progress". Each item: {id, todo, note, status}.
         self.todos: list[dict] = []
+        #: Highest RCE journal sequence the model has already been told about.
+        #: The pane's journal is shared with the operator, so the model must
+        #: see what the operator typed there — but only the part it has not
+        #: already read, or every turn would re-send its own rce_exec history.
+        #: Advanced by ``_rce_mark_seen`` after each rce_* tool result.
+        self._rce_seq: int = 0
         #: The real ``input_tokens`` the endpoint reported for the most recent
         #: call — i.e. the actual size of the prompt, measured rather than
         #: estimated. This is what the auto-compact threshold reads, and why it
@@ -1223,6 +1242,7 @@ class Agent:
             state=state,
             profiles="\n".join(profiles),
             shodan=shodan_note,
+            rce=RCE_PROMPT,
         )
 
     def _shodan_note(self, state: Path) -> str:
@@ -1348,6 +1368,54 @@ class Agent:
         self._notices.clear()
         return text
 
+    # ---- the shared RCE pane ----------------------------------------------
+    def _rce_context(self) -> str:
+        """What happened in the RCE pane that the model has not been told yet.
+
+        The pane is genuinely shared: the operator types remote commands into
+        it while the model is thinking, and a reverse shell pushes output that
+        nobody asked for in a tool call. None of that reaches the model through
+        a ``tool_result``, because no tool call produced it — so without this
+        the model would keep working on a stale picture of the box.
+
+        Read once per round, *after* the tool results of the previous round are
+        recorded, and only the sequence numbers the model has not read. Its own
+        ``rce_exec`` output arrives as a tool result and is filtered out here,
+        which is what keeps the prompt from carrying the same output twice.
+        """
+        try:
+            from . import rce as rce_mod
+            manager = rce_mod.manager_for(self.cfg)
+        except Exception:  # noqa: BLE001 - a missing pane must not break a turn
+            return ""
+        if not manager.events:
+            return ""
+        try:
+            text, newest = manager.context(
+                after=self._rce_seq,
+                sources={"operator", "remote"},
+            )
+        except Exception:  # noqa: BLE001
+            return ""
+        self._rce_seq = max(self._rce_seq, newest)
+        return text
+
+    def _rce_mark_seen(self) -> None:
+        """Record that the model has read the journal up to now.
+
+        Called after an ``rce_*`` tool result: that output is in the tool
+        result block, so re-sending it in the next round's context would be the
+        same bytes twice. The sequence is read off the manager rather than off
+        the tool's meta so a call that failed mid-transport still advances it.
+        """
+        try:
+            from . import rce as rce_mod
+            manager = rce_mod.manager_for(self.cfg)
+        except Exception:  # noqa: BLE001
+            return
+        if manager.events:
+            self._rce_seq = max(self._rce_seq, manager.events[-1].seq)
+
     # ---- main loop --------------------------------------------------------
     def missing_credential(self) -> str:
         """The first-run message when this route has no credential, else ``""``.
@@ -1447,6 +1515,13 @@ class Agent:
             todo_text = ("[your todo list — reload it at the start of every turn]\n"
                          + _format_todos(self.todos))
             notice = f"{todo_text}\n\n{notice}" if notice else todo_text
+        # The shared RCE pane: what the operator ran there, and any reverse
+        # shell output, since the last time the model looked. Folded in like a
+        # notice for the same reason — a standalone user message would break
+        # the alternation.
+        rce_text = self._rce_context()
+        if rce_text:
+            notice = f"{rce_text}\n\n{notice}" if notice else rce_text
         if notice:
             user_text = f"{notice}\n\n---\n\n{user_text}"
 
@@ -2078,7 +2153,23 @@ class Agent:
                 if not result.is_error and not meta.get("denied"):
                     progressed = True
 
+                # An rce_* call's output is already in the tool_result block
+                # above, so the shared-journal context must not re-send it: mark
+                # it read here, before the next round folds in what is left.
+                if call.name.startswith("rce_"):
+                    self._rce_mark_seen()
+
             self.messages.append({"role": "user", "content": tool_results})
+            # The operator may have typed into the RCE pane while this round
+            # ran. It rides in the SAME user message as the tool results, as a
+            # trailing text block — the one shape both transports accept: the
+            # Anthropic rule is that tool_result blocks lead, which they do,
+            # and a second user message would break the alternation the
+            # gateways behind ANTHROPIC_BASE_URL are documented not to merge.
+            rce_note = self._rce_context()
+            if rce_note:
+                self.messages[-1]["content"].append(
+                    {"type": "text", "text": rce_note})
             # Only the newest screenshots are worth re-sending on every round;
             # see `images.trim_images`. This runs after the results are stored,
             # so the current call's pictures are the ones kept.

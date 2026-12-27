@@ -15,6 +15,12 @@ Two more are advertised conditionally, and the two conditions are opposites:
 ``HUNT_ONLY_TOOLS`` and ``MAIN_ONLY_TOOLS``. The six ``ldxhub_*`` tools are
 conditional the same way: withheld until an LDXHub key exists
 (``LDXHUB_TOOLS``).
+
+The five ``rce_*`` tools drive a shared remote shell (``rce.py``): a session
+opened against a webshell URL, DVWA's exec form, or a local listener a reverse
+shell lands on. The same manager is what the RCE pane in the UI renders and
+what the operator types into, so the two of them are looking at one journal.
+Every result carries ``meta["rce_pane"]``, which is how the pane opens.
 """
 
 from __future__ import annotations
@@ -60,6 +66,99 @@ TOOL_SCHEMAS: list[dict] = [
                 },
             },
             "required": ["command"],
+        },
+    },
+    {
+        "name": "rce_connect",
+        "description": (
+            "Open a shared remote-command session through an existing webshell "
+            "or DVWA's authenticated exec module. Probes with `id`, then opens "
+            "the interactive RCE pane. Use kind='dvwa' for DVWA, or kind='http' "
+            "with a webshell URL and command parameter. The operator and model "
+            "share this session and its command history."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Full webshell or DVWA exec URL."},
+                "kind": {"type": "string", "description": "http (default) or dvwa."},
+                "parameter": {"type": "string", "description": "Webshell command parameter (default cmd)."},
+                "method": {"type": "string", "description": "GET (default) or POST for a generic webshell."},
+                "username": {"type": "string", "description": "DVWA username (default admin)."},
+                "password": {"type": "string", "description": "DVWA password (default password)."},
+                "security": {"type": "string", "description": "DVWA security cookie (default low)."},
+                "cookie": {"type": "string", "description": "Optional raw Cookie header for a generic webshell."},
+                "headers": {"type": "object", "description": "Optional extra HTTP headers."},
+                "timeout": {"type": "integer", "description": "HTTP timeout in seconds (default 30)."},
+                "session_id": {"type": "string", "description": "Optional short unique session name."},
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "rce_listen",
+        "description": (
+            "Start a real local TCP listener for an nc/bash/python reverse shell "
+            "and attach it to the shared RCE pane. Returns immediately after the "
+            "wait period; a listener that has not received a connection remains "
+            "active. Use rce_exec to send shell commands after connection."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "host": {"type": "string", "description": "Local bind address (default 0.0.0.0)."},
+                "port": {"type": "integer", "description": "Local TCP port (default 4444)."},
+                "wait": {"type": "integer", "description": "Seconds to wait for the first connection (default 1)."},
+                "session_id": {"type": "string", "description": "Optional short unique session name."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "rce_exec",
+        "description": (
+            "Run a command on the TARGET through the current shared RCE session, "
+            "not on the local machine. Works with webshell, DVWA and reverse-shell "
+            "sessions. Use for enumeration, file operations, privilege-escalation "
+            "checks and any other remote shell work. Output and operator commands "
+            "appear in the same journal and interactive pane."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "Remote shell command to execute."},
+                "session_id": {"type": "string", "description": "Session id; omit for the current session."},
+                "timeout": {"type": "integer", "description": "Timeout in seconds (default 30)."},
+            },
+            "required": ["command"],
+        },
+    },
+    {
+        "name": "rce_sessions",
+        "description": "List shared RCE sessions, or select/close one by id.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "list (default), select, or close."},
+                "session_id": {"type": "string", "description": "Required for select/close."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "rce_history",
+        "description": (
+            "Read the shared RCE journal, including commands typed by the operator "
+            "and asynchronous reverse-shell output. Use after to incrementally poll."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "after": {"type": "integer", "description": "Only events after this sequence number."},
+                "limit": {"type": "integer", "description": "Maximum events (default 100)."},
+                "session_id": {"type": "string", "description": "Optional session filter."},
+            },
+            "required": [],
         },
     },
     {
@@ -882,7 +981,22 @@ SUITE_TOOLS = frozenset({"suite_history", "suite_flow", "suite_repeater",
 TOOL_NAMES = [t["name"] for t in TOOL_SCHEMAS]
 
 # Tools that require an explicit user confirmation.
-GATED_TOOLS = {"bash", "write_file", "edit_file"}
+#: The shared remote-shell tools. They run a command on a *target*, which is
+#: the same capability as ``bash`` with somewhere else to run it — so the
+#: three that reach out and *do* something are gated exactly the way ``bash``
+#: is: listed in ``auto`` for the full-auto modes and ``deny`` for the ones
+#: that forbid a shell (see ``config.MODES``). A shipped mode never leaves one
+#: merely gated, the same invariant that is pinned for ``bash``: a permission
+#: modal per remote command would make the pane the operator types into
+#: unusable.
+RCE_ACT_TOOLS = {"rce_connect", "rce_listen", "rce_exec"}
+#: The read side of the same family. Ungated for the same reason ``grep`` and
+#: ``list_dir`` are: reading a session list or a journal changes nothing, and
+#: the journal is already on the operator's screen.
+RCE_READ_TOOLS = {"rce_sessions", "rce_history"}
+RCE_TOOLS = RCE_ACT_TOOLS | RCE_READ_TOOLS
+
+GATED_TOOLS = {"bash", "write_file", "edit_file"} | RCE_ACT_TOOLS
 
 #: The tools a hunt agent may call but an ordinary session may not. See
 #: ``Agent.can_report``: advertising report_finding to a session that has no
@@ -1181,6 +1295,22 @@ def _text(value) -> str:
 def build_preview(name: str, args: dict, cfg) -> Preview:
     if name == "bash":
         return Preview("command", "BASH", _text(args.get("command", "")))
+    if name == "rce_exec":
+        # The remote command IS the thing being confirmed, so it is shown the
+        # way bash's is — a command preview, not a JSON dump.
+        return Preview("command", "RCE EXEC",
+                       _text(args.get("command", "")) or "(empty command)")
+    if name == "rce_connect":
+        body = (f"url       {_text(args.get('url', ''))}\n"
+                f"parameter {_text(args.get('parameter', 'cmd'))}\n"
+                f"method    {_text(args.get('method', 'GET'))}\n"
+                f"kind      {_text(args.get('kind', 'http'))}")
+        return Preview("text", "RCE CONNECT", body)
+    if name == "rce_listen":
+        body = (f"bind      {_text(args.get('host', '0.0.0.0'))}:"
+                f"{_text(args.get('port', 4444))}\n"
+                f"wait      {_text(args.get('wait', 1))}s")
+        return Preview("text", "RCE LISTEN", body)
     from . import mcp as mcp_mod
     if mcp_mod.is_mcp_tool(name):
         # An MCP tool's effect is whatever its server does, which this harness
@@ -2760,6 +2890,107 @@ def _tool_todo_note(args: dict, cfg) -> ToolResult:
     )
 
 
+# ---- shared remote-command pane -------------------------------------------
+
+def _tool_rce_connect(args: dict, cfg) -> ToolResult:
+    from . import rce as rce_mod
+    try:
+        session = rce_mod.manager_for(cfg).connect_http(
+            cfg, url=_text(args.get("url", "")),
+            parameter=_text(args.get("parameter", "cmd")) or "cmd",
+            method=_text(args.get("method", "GET")) or "GET",
+            kind=_text(args.get("kind", "http")) or "http",
+            username=_text(args.get("username", "admin")),
+            password=_text(args.get("password", "password")),
+            security=_text(args.get("security", "low")) or "low",
+            cookie=_text(args.get("cookie", "")),
+            headers=args.get("headers") if isinstance(args.get("headers"), dict) else None,
+            timeout=args.get("timeout", 30),
+            session_id=_text(args.get("session_id", "")), source="model")
+        return ToolResult(
+            f"RCE verified and session {session['id']} opened. Use rce_exec for "
+            f"remote commands.\n{json.dumps(session, indent=2)}",
+            meta={"rce_pane": {"action": "show", "session": session}})
+    except rce_mod.RCEError as exc:
+        return ToolResult(str(exc), is_error=True,
+                          meta={"rce_pane": {"action": "show"}})
+
+
+def _tool_rce_listen(args: dict, cfg) -> ToolResult:
+    from . import rce as rce_mod
+    try:
+        session = rce_mod.manager_for(cfg).listen_reverse(
+            cfg, host=_text(args.get("host", "0.0.0.0")) or "0.0.0.0",
+            port=args.get("port", 4444), wait=args.get("wait", 1),
+            session_id=_text(args.get("session_id", "")), source="model")
+        return ToolResult(
+            f"Reverse-shell listener {session['id']} is active on {session['target']}. "
+            "Launch the reverse payload through an existing RCE session, then use "
+            "this listener with rce_sessions select and rce_exec.",
+            meta={"rce_pane": {"action": "show", "session": session}})
+    except rce_mod.RCEError as exc:
+        return ToolResult(str(exc), is_error=True,
+                          meta={"rce_pane": {"action": "show"}})
+
+
+def _tool_rce_exec(args: dict, cfg) -> ToolResult:
+    from . import rce as rce_mod
+    try:
+        result = rce_mod.manager_for(cfg).execute(
+            cfg, _text(args.get("command", "")),
+            session_id=_text(args.get("session_id", "")),
+            timeout=args.get("timeout", 30), source="model")
+        return ToolResult(result.render(), is_error=result.error,
+                          meta={"exit": result.exit, "rce_seq": result.seq,
+                                "rce_pane": {"action": "show",
+                                             "session_id": result.session}})
+    except rce_mod.RCEError as exc:
+        return ToolResult(str(exc), is_error=True,
+                          meta={"rce_pane": {"action": "show"}})
+
+
+def _tool_rce_sessions(args: dict, cfg) -> ToolResult:
+    from . import rce as rce_mod
+    manager = rce_mod.manager_for(cfg)
+    action = _text(args.get("action", "list")).lower() or "list"
+    sid = _text(args.get("session_id", ""))
+    try:
+        if action == "list":
+            sessions = manager.list_sessions()
+            return ToolResult(json.dumps({"current": manager.current,
+                                          "sessions": sessions}, indent=2),
+                              meta={"rce_pane": {"action": "refresh"}})
+        if action == "select":
+            session = manager.select(sid)
+            return ToolResult(f"current RCE session: {session['id']}",
+                              meta={"rce_pane": {"action": "show", "session": session}})
+        if action == "close":
+            manager.close(sid, source="model")
+            return ToolResult(f"closed RCE session: {sid or '(current)'}",
+                              meta={"rce_pane": {"action": "refresh"}})
+        return ToolResult("rce_sessions: action must be list, select or close",
+                          is_error=True)
+    except rce_mod.RCEError as exc:
+        return ToolResult(str(exc), is_error=True)
+
+
+def _tool_rce_history(args: dict, cfg) -> ToolResult:
+    from . import rce as rce_mod
+    try:
+        after = int(args.get("after") or 0)
+        limit = int(args.get("limit") or 100)
+    except (TypeError, ValueError):
+        return ToolResult("rce_history: after and limit must be integers", is_error=True)
+    events = rce_mod.manager_for(cfg).history(
+        after=after, limit=limit, session_id=_text(args.get("session_id", "")))
+    return ToolResult(json.dumps(events, indent=2, ensure_ascii=False)
+                      if events else "(no new RCE events)",
+                      meta={"rce_pane": {"action": "refresh"}})
+
+
+# ---- shared remote-command sessions ---------------------------------------
+
+
 _DISPATCH = {
     "bash": _tool_bash,
     "read_file": _tool_read_file,
@@ -2798,6 +3029,11 @@ _DISPATCH = {
     "todo_set": _tool_todo_set,
     "todo_recall": _tool_todo_recall,
     "todo_note": _tool_todo_note,
+    "rce_connect": _tool_rce_connect,
+    "rce_listen": _tool_rce_listen,
+    "rce_exec": _tool_rce_exec,
+    "rce_sessions": _tool_rce_sessions,
+    "rce_history": _tool_rce_history,
 }
 
 
