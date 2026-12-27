@@ -1973,6 +1973,7 @@ async def run_hunt(
     fresh: bool = False,
     wave_number: int | None = None,
     max_waves: int = 1,
+    loop: bool = False,
     kind: CampaignKind | None = None,
 ) -> HuntRun:
     """Recon, then wave(s). Returns the run for the closing report.
@@ -1989,6 +1990,12 @@ async def run_hunt(
     there is a next one. The bound is a parameter rather than a bare ``break``
     so a test can still drive two waves through one call and check that the
     second planner saw the first wave's findings.
+
+    ``loop`` lifts the bound for an operator who explicitly asked for it —
+    ``/bug-hunt target --loop`` — and runs wave after wave until ``run.stop``
+    is set by ``/stop-hunt``. It is separate from ``max_waves`` so the default
+    stays one wave and an explicit loop cannot be mistaken for an accidental
+    high cap.
 
     ``wave_number`` names the wave to run; ``None`` means the next one the scope
     has not run yet — see ``next_wave_number``. So ``/bug-hunt host`` continues a
@@ -2136,7 +2143,7 @@ async def run_hunt(
     # ---- waves. Bounded, and still racing the operator's stop: `/stop-hunt`
     # mid-wave unwinds the agents rather than waiting out the slowest one.
     waves_run = 0
-    while not run.stop.is_set() and waves_run < max(1, max_waves):
+    while not run.stop.is_set() and (loop or waves_run < max(1, max_waves)):
         waves_run += 1
         run.wave += 1
         wave = run.wave

@@ -147,7 +147,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/payload", "build a payload for a file extension — apk, exe, elf, php…"),
     ("/obfuscate", "run a payload through one or more msfvenom encoders"),
     ("/scope-validator", "paste a programme overview → scope files + ranked targets"),
-    ("/bug-hunt", "recon, then one wave of 10 agents"),
+    ("/bug-hunt", "recon, then one wave of 10 agents (--loop keeps hunting)"),
     ("/zimsuite", "proxy workbench — history, repeater, intruder, crawl"),
     ("/ad", "Active Directory campaign — gated and interlocked"),
     ("/reverse-engineer", "map an artifact, then choose what to change"),

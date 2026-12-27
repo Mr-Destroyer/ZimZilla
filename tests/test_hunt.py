@@ -1665,6 +1665,49 @@ async def test_hunt_replans_from_findings(wd: Path) -> None:
           len(run.waves) == 2, str(len(run.waves)))
 
 
+async def test_hunt_loop_flag_lifts_the_wave_bound(wd: Path) -> None:
+    """``loop=True`` keeps running waves past ``max_waves`` until stopped.
+
+    The default stays one wave; ``--loop`` is the explicit opt-in that lifts
+    the bound and relies on the stop event set by ``/stop-hunt``. Three waves
+    run here with the default ``max_waves=1`` to prove the flag, not a raised
+    cap, is what keeps the loop going.
+    """
+    roster = ('{"summary": "s", "workers": ['
+              '{"name": "w1", "brief": "first", "owns": ["a"]}]}')
+    script = {
+        "rosters": [roster],
+        "planner_calls": 0,
+        "prompts": [],
+        "recon_final": "recon: one host",
+        "final": [_finding_json("loop-bug-a"),
+                  _finding_json("loop-bug-b"),
+                  _finding_json("loop-bug-c")],
+    }
+    factory = _hunt_factory(script)
+
+    events: list[dict] = []
+    stop = asyncio.Event()
+    cfg = _cfg(wd, mode="zim")
+    cfg.state_dir = _state(wd, "test_hunt_loop_flag_lifts_the_wave_bound")
+
+    run = await hunt_mod.run_hunt(
+        cfg, "x.test", on_event=_recorder(events, stop, after=3),
+        agent_factory=factory, stop=stop, wave_size=1, concurrency=1,
+        loop=True,
+    )
+
+    check("loop: three waves ran without raising max_waves",
+          run.wave == 3, str(run.wave))
+    check("loop: the planner was consulted once per wave",
+          len(script["prompts"]) == 3, str(len(script["prompts"])))
+    check("loop: findings accumulate across the waves",
+          len(run.findings) == 3, str(len(run.findings)))
+    check("loop: the campaign ends once after the stop",
+          events[-1]["type"] == "hunt_end"
+          and sum(1 for e in events if e["type"] == "hunt_end") == 1)
+
+
 async def test_hunt_fallback_wave(wd: Path) -> None:
     """An unreadable planner reply falls back to the vector matrix."""
     script = {
@@ -3754,9 +3797,9 @@ async def test_bug_hunt_wave_flag(wd: Path) -> None:
         # and the banner, not the loop (covered above).
         started: list[dict] = []
 
-        def fake_run(target, *, fresh=False, wave_number=None):
+        def fake_run(target, *, fresh=False, wave_number=None, loop=False):
             started.append({"target": target, "fresh": fresh,
-                            "wave": wave_number})
+                            "wave": wave_number, "loop": loop})
 
         app._run_hunt = fake_run
 
@@ -3787,6 +3830,27 @@ async def test_bug_hunt_wave_flag(wd: Path) -> None:
         check("--wave: without the flag the next wave is named",
               started[-1]["wave"] is None and "wave 1" in _transcript_text(app),
               _transcript_text(app)[-300:])
+
+        # ---- --loop: stripped from the target, forwarded, banner says so.
+        app._handle_command("/bug-hunt --loop x.test")
+        await pilot.pause()
+        check("--loop: the flag is stripped and forwarded",
+              started[-1]["target"] == "x.test"
+              and started[-1]["loop"] is True, str(started[-1]))
+        text = _transcript_text(app)
+        check("--loop: the banner says it keeps hunting until /stop-hunt",
+              "looping until /stop-hunt" in text, text[-400:])
+        check("--loop: the banner says stop ends the hunt, not one wave",
+              "ends the hunt" in text, text[-400:])
+        app._handle_command("/bug-hunt x.test --loop")
+        await pilot.pause()
+        check("--loop: the flag also works after the target",
+              started[-1]["target"] == "x.test"
+              and started[-1]["loop"] is True, str(started[-1]))
+        app._handle_command("/bug-hunt x.test")
+        await pilot.pause()
+        check("--loop: absent, loop is off",
+              started[-1]["loop"] is False, str(started[-1]))
 
         # ---- refusals. Each must return before anything is started.
         before = len(started)
@@ -3824,6 +3888,8 @@ async def test_bug_hunt_wave_flag(wd: Path) -> None:
         usage = _transcript_text(app)
         check("--wave: bare /bug-hunt prints the usage",
               "/bug-hunt <target> --wave N" in usage, usage[-500:])
+        check("--loop: usage documents the loop flag",
+              "/bug-hunt <target> --loop" in usage, usage[-600:])
 
 
 async def test_refused_wave_reaches_the_transcript(wd: Path) -> None:

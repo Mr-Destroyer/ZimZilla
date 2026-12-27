@@ -1019,6 +1019,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/bug-hunt <target>", "recon, then one wave of 10 agents"),
         ("/zimsuite <target>", "proxy workbench — history, repeater, intruder, crawl"),
         ("/bug-hunt <target> --wave N", "run wave N specifically"),
+        ("/bug-hunt <target> --loop", "hunt wave after wave until /stop-hunt"),
         ("/stop-hunt", "end a running hunt (works while busy)"),
         ("/summary-hunt", "the hunt report (works while busy)"),
         ("/report-bug-hunt", "evidence-only report, every wave"),
@@ -10032,14 +10033,16 @@ class ZimZillaApp(App):
         return "".join(parts)
 
     def _cmd_bug_hunt(self, args) -> None:
-        """/bug-hunt [--fresh] [--wave N] <target> — recon, then one wave.
+        """/bug-hunt [--fresh] [--wave N] [--loop] <target> — recon, then wave(s).
 
         Recon maps the target (or reuses notes already on disk), a read-only
         planner writes ten briefs, all ten run at once, their findings land in
-        the wave's own directory — and the command stops there. Whether there is
-        another wave is the operator's call, which is the point: a campaign that
-        planned wave 2 straight after wave 1 found a critical was spending
-        tokens on work nobody asked for and could not decline. See
+        the wave's own directory — and by default the command stops there.
+        Whether there is another wave is the operator's call, which is the
+        point: a campaign that planned wave 2 straight after wave 1 found a
+        critical was spending tokens on work nobody asked for and could not
+        decline. ``--loop`` is the explicit opt-in to the other shape: keep
+        planning and running waves until ``/stop-hunt`` sets the stop flag. See
         zimzilla/hunt.py.
 
         ``--wave N`` runs wave N specifically; without it the next wave the
@@ -10052,7 +10055,8 @@ class ZimZillaApp(App):
         # it wrong. Stripped before the target is joined, so a stray flag never
         # reaches scope_slug and becomes part of a directory name.
         fresh = any(a in ("--fresh", "-f") for a in args)
-        rest = [a for a in args if a not in ("--fresh", "-f")]
+        loop = any(a == "--loop" for a in args)
+        rest = [a for a in args if a not in ("--fresh", "-f", "--loop")]
 
         # --wave takes a value, so it is parsed rather than filtered: the flag
         # and the number after it are both consumed, and every malformed form
@@ -10141,12 +10145,19 @@ class ZimZillaApp(App):
         running = wave_number or hunt_mod.next_wave_number(directory)
         t.append("  ◈ WAVE      ", style=f"bold {p.accent}")
         t.append(f"wave {running} — ", style=f"bold {p.primary}")
-        t.append(
-            f"{hunt_mod.HUNT_WAVE_SIZE} agents, all concurrent, then it stops\n"
-            if wave_number is None else
-            f"{hunt_mod.HUNT_WAVE_SIZE} agents, all concurrent\n",
-            style=p.primary,
-        )
+        if loop:
+            wave_tail = (
+                f"{hunt_mod.HUNT_WAVE_SIZE} agents, all concurrent — looping "
+                f"until /stop-hunt\n"
+            )
+        elif wave_number is None:
+            wave_tail = (
+                f"{hunt_mod.HUNT_WAVE_SIZE} agents, all concurrent, then it "
+                f"stops\n"
+            )
+        else:
+            wave_tail = f"{hunt_mod.HUNT_WAVE_SIZE} agents, all concurrent\n"
+        t.append(wave_tail, style=p.primary)
         t.append("  ◈ EVIDENCE  ", style=f"bold {p.accent}")
         t.append(str(directory) + "\n", style=p.dim)
         t.append("  ◈ NOTICE    ", style=f"bold {p.amber}")
@@ -10157,7 +10168,10 @@ class ZimZillaApp(App):
         )
         t.append("  · ", style=p.dim)
         t.append("/stop-hunt", style=p.primary)
-        t.append(" ends the wave   ·   ", style=p.dim)
+        t.append(
+            " ends the hunt   ·   " if loop else " ends the wave   ·   ",
+            style=p.dim,
+        )
         t.append("/summary-hunt", style=p.primary)
         t.append(" writes the report   ·   ", style=p.dim)
         t.append("/report-bug-hunt", style=p.primary)
@@ -10170,7 +10184,7 @@ class ZimZillaApp(App):
         if pane is not None:
             pane.show_hunt(target, hunt_mod.HUNT_WAVE_SIZE)
 
-        self._run_hunt(target, fresh=fresh, wave_number=wave_number)
+        self._run_hunt(target, fresh=fresh, wave_number=wave_number, loop=loop)
 
     def _hunt_usage(self) -> None:
         p = self.palette
@@ -10182,6 +10196,8 @@ class ZimZillaApp(App):
         t.append("run wave N specifically (wave 1 first)\n", style=p.dim)
         t.append("  /bug-hunt --fresh <target>  ", style=f"bold {p.primary}")
         t.append("remap even if recon is already on disk\n", style=p.dim)
+        t.append("  /bug-hunt <target> --loop    ", style=f"bold {p.primary}")
+        t.append("wave after wave until /stop-hunt\n", style=p.dim)
         t.append("  /stop-hunt           ", style=f"bold {p.primary}")
         t.append("end the wave and print what it found\n", style=p.dim)
         t.append("  /summary-hunt        ", style=f"bold {p.primary}")
@@ -11475,9 +11491,10 @@ class ZimZillaApp(App):
     @work(exclusive=True)
     async def _run_hunt(self, target: str, *, fresh: bool = False,
                         wave_number: int | None = None,
+                        loop: bool = False,
                         kind: "hunt_mod.CampaignKind | None" = None,
                         on_finish=None) -> None:
-        """The campaign worker: recon, then one wave.
+        """The campaign worker: recon, then wave(s).
 
         Shaped like _run_team — busy flag, an on_event sink, a spinner, and a
         finally that restores idle state — but the loop inside lives in
@@ -11485,7 +11502,8 @@ class ZimZillaApp(App):
 
         ``fresh`` is forwarded to ``run_hunt``: it forces the mapping phase even
         when the scope already has recon on disk. ``wave_number`` names the wave
-        to run; None means the next one the scope has not run yet. See
+        to run; None means the next one the scope has not run yet. ``loop``
+        keeps planning wave after wave until ``/stop-hunt``. See
         ``_cmd_bug_hunt``.
 
         ``kind`` selects the doctrine; None is ``HUNT_KIND``, `/bug-hunt`
@@ -11854,6 +11872,7 @@ class ZimZillaApp(App):
                 run=self._hunt_run,
                 fresh=fresh,
                 wave_number=wave_number,
+                loop=loop,
                 kind=kind,
             )
             # A summary asked for but never delivered — the hunt was stopped
