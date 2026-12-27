@@ -413,6 +413,18 @@ def cached_ids() -> list[str] | None:
     return [m.id for m in models if m.chat] if models is not None else None
 
 
+def cached_free_ids() -> list[str] | None:
+    """The last-fetched free chat model ids, without touching the network.
+
+    This is the list ``/model``, its completion popup and the launcher should
+    offer: Nousai's metered entries are deliberately never selectable here.
+    """
+    models = cached_models()
+    if models is None:
+        return None
+    return [m.id for m in models if m.chat and m.free]
+
+
 def clear_cache() -> None:
     """Drop every cached catalog. Called when the key changes."""
     _CACHE.clear()

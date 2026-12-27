@@ -886,12 +886,11 @@ def test_direct_route(tmp: Path) -> None:
 
     The config is the authority on purpose: it already spells out which id each
     proxy alias maps to, so a model added there is reachable directly with no
-    second edit here. Token Juice has no config — its route is declared in
-    ``sources.TOKENJUICE_DIRECT`` — so it is asserted from the declaration.
+    second edit here. Logfare and Token Juice are retired, so the shipped
+    configs left to check are the two local proxies.
     """
     shipped = ROOT / "packaging"
     for key, model, url in (
-        ("logfare", "deepseek-v4.1-flash", "https://logfare.ai/v1"),
         ("iteracompute", "qwen/qwen3.8-27b", "https://api.iteracompute.com/v1"),
         ("infronai", "deepseek/deepseek-v4.1-flash:free", "https://llm.onerouter.pro/v1"),
     ):
@@ -903,32 +902,6 @@ def test_direct_route(tmp: Path) -> None:
         check(f"route: {key} points at its own upstream",
               route is not None and route.base_url == url,
               str(route and route.base_url))
-
-    # Token Juice: no proxy, no config, no service — the route is declared.
-    check("route: tokenjuice has no proxy files in the tree",
-          not (shipped / "tokenjuice" / "litellm-config.yaml").exists()
-          and not (shipped / "tokenjuice" / "start-litellm.sh").exists(),
-          str(sorted(p.name for p in (shipped / "tokenjuice").iterdir())))
-
-    tj = sources_mod.Source(
-        key="tokenjuice", label="Token Juice", port=0, profile=Path("/dev/null"),
-        model="deepseek-v4.1-flash", root=ROOT,
-        direct=sources_mod.TOKENJUICE_DIRECT)
-    route = sources_mod.direct_route(tj)
-    check("route: tokenjuice is direct-only", tj.is_direct_only,
-          str(tj.is_direct_only))
-    assert route is not None
-    check("route: tokenjuice points at its own upstream",
-          route.base_url == "https://api.tokenjuice.ai/v1", route.base_url)
-    check("route: the old proxy alias is translated to the upstream id",
-          route.upstream_model("deepseek-v4.1-flash")
-          == "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-          route.upstream_model("deepseek-v4.1-flash"))
-    check("route: the upstream id is passed through unchanged",
-          route.upstream_model("deepseek-ai/DeepSeek-V4.1-Flash-1017")
-          == "deepseek-ai/DeepSeek-V4.1-Flash-1017")
-    check("route: an unmapped name is passed through",
-          route.upstream_model("other") == "other")
 
     # Nothing to go direct to: no api_base, or a deployment that is not openai/.
     for name, body in (

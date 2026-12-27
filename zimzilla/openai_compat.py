@@ -160,6 +160,11 @@ OPENAI_HOSTS = (
     # round-tripped on ``/v1/chat/completions`` (measured). See
     # :mod:`zimzilla.dashpacket`.
     "api.packet.ai",
+    # PrismRouter's gateway. Its base is ``/v1``, so the path rule would
+    # already resolve it — naming the host keeps a bare
+    # ``https://claude.c00l.site`` from being read as an Anthropic endpoint by
+    # a future heuristic. See :mod:`zimzilla.prismrouter`.
+    "claude.c00l.site",
     # Gemini's OpenAI-compatible surface. Its base is ``/v1beta/openai``, not
     # ``/v1``, so the path rule below would append a second path and 404. See
     # :mod:`zimzilla.gemini`.

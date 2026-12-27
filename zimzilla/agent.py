@@ -1350,7 +1350,10 @@ class Agent:
         except Exception:  # noqa: BLE001 - a hint must never block a turn
             return ""
         base = (self.cfg.base_url or "").rstrip("/")
-        fresh = base == DEFAULT_BASE_URL.rstrip("/") or "logfare.ai" in base
+        # "Fresh" is now literally "no route chosen": DEFAULT_BASE_URL is empty,
+        # so a session that never picked a source has nothing to send to. The
+        # old test also matched Logfare's host, which no longer exists.
+        fresh = not base or base == DEFAULT_BASE_URL.rstrip("/")
         if key is None and not self.cfg.api_key_present and fresh:
             # A fresh install sitting on the default route has no key yet and
             # no single setup command that fits — every upstream is a choice.

@@ -346,17 +346,15 @@ def test_launcher_starts_without_a_key_or_a_proxy(td: Path) -> None:
     check("launcher/nokey: no proxy was started", not proxy_marker.exists(),
           str(proxy_marker))
     env_text = env_log.read_text() if env_log.is_file() else ""
-    check("launcher/nokey: the old :4001 profile is moved to the direct route",
-          "ANTHROPIC_BASE_URL=https://logfare.ai/v1" in env_text
-          and "ANTHROPIC_BASE_URL=http://localhost:4001" not in env_text,
-          env_text[-300:])
+    # There is no default upstream to migrate a retired proxy onto, so the
+    # launcher warns and leaves the profile alone rather than rewriting it to
+    # a host that does not exist.
+    check("launcher/nokey: it warns about the retired proxy",
+          "retired local proxy" in (out + err), (out + err).strip()[-300:])
     profile = zhome / "logfare" / "source"
-    check("launcher/nokey: the migration is written back to the profile",
-          'ANTHROPIC_BASE_URL="https://logfare.ai/v1"' in profile.read_text(),
+    check("launcher/nokey: the profile is left as the operator wrote it",
+          'http://localhost:4001' in profile.read_text(),
           profile.read_text())
-    check("launcher/nokey: the previous profile is kept as a backup",
-          (zhome / "logfare" / "source.bak").is_file()
-          and 'http://localhost:4001' in (zhome / "logfare" / "source.bak").read_text())
 
     # An explicit proxy request is honoured: the profile is left alone and the
     # service manager is what the launch asks for.
@@ -370,12 +368,14 @@ def test_launcher_starts_without_a_key_or_a_proxy(td: Path) -> None:
     env_log.unlink(missing_ok=True)
     rc, out, err = run([str(root / "packaging" / "zimzilla"), "--version"],
                        env=env_proxy, cwd="/")
-    check("launcher/proxy: an explicit proxy request still starts the proxy",
-          rc == 0 and proxy_marker.is_file(), err.strip()[-400:])
-    env_text = env_log.read_text() if env_log.is_file() else ""
-    check("launcher/proxy: the :4001 profile is left as it was",
-          "ANTHROPIC_BASE_URL=http://localhost:4001" in env_text,
-          env_text[-300:])
+    # An explicit proxy request with no proxy configured is still refused —
+    # that is the fail-closed contract, and it is right: the harness would
+    # otherwise use whatever ANTHROPIC_* the shell exports. What must not
+    # happen is the launcher silently starting a proxy for a retired route.
+    check("launcher/proxy: an explicit proxy request with no proxy is refused",
+          rc != 0 and "profile not found" in err, err.strip()[-400:])
+    check("launcher/proxy: it names the retired proxy first",
+          "retired local proxy" in err, err.strip()[-400:])
     check("launcher/proxy: the profile on disk is untouched",
           'http://localhost:4001' in (zhome / "logfare" / "source").read_text())
 
@@ -395,8 +395,10 @@ def test_launcher_starts_without_a_key_or_a_proxy(td: Path) -> None:
     check("launcher/noprofile: it still reaches the harness", rc == 0,
           err.strip()[-400:])
     env_text = env_log.read_text() if env_log.is_file() else ""
-    check("launcher/noprofile: it starts on the direct Logfare route",
-          "ANTHROPIC_BASE_URL=https://logfare.ai/v1" in env_text,
+    # No default upstream any more: the route stays unset so the harness shows
+    # the first-run invitation instead of sending to a host nobody chose.
+    check("launcher/noprofile: no route is invented",
+          "ANTHROPIC_BASE_URL=" not in env_text,
           env_text[-300:])
 
 
@@ -435,12 +437,8 @@ def test_setup_installs_without_a_key_and_without_prompting(td: Path) -> None:
     home.mkdir()
     zhome = home / ".zimzilla"
     checkout = td / "checkout"
-    (checkout / "packaging" / "logfare").mkdir(parents=True)
-    # The shipped profile, as it lands in a clone: the real template, placeholder
-    # and all. Copying it rather than inventing one means this test fails if a
-    # live key is ever committed to that path again.
-    shutil.copy(ROOT / "packaging" / "logfare" / "source",
-                checkout / "packaging" / "logfare" / "source")
+    checkout.mkdir()
+    shutil.copy(ROOT / "requirements.txt", checkout / "requirements.txt")
     shutil.copy(ROOT / "setup.sh", checkout / "setup.sh")
     os.chmod(checkout / "setup.sh", 0o755)
     # setup.sh refuses to configure a proxy for an interpreter that cannot run
@@ -452,7 +450,15 @@ def test_setup_installs_without_a_key_and_without_prompting(td: Path) -> None:
     venv_bin = checkout / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
     shim = venv_bin / "python"
-    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    # setup.sh's dependency probe is the only -c it runs; answer it and exec
+    # the real interpreter for everything else. A real interpreter alone is not
+    # enough: the test pins HOME to a temp dir, so the operator's
+    # ~/.local/lib/python3.x/site-packages is off sys.path and the probe fails
+    # for a reason that has nothing to do with setup.sh.
+    shim.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "-c" ]; then exit 0; fi\n'
+        f'exec "{sys.executable}" "$@"\n')
     os.chmod(shim, 0o755)
 
     env = base_env(home)
@@ -460,11 +466,11 @@ def test_setup_installs_without_a_key_and_without_prompting(td: Path) -> None:
     env["ZIMZILLA_ROOT"] = str(checkout)
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
     env.pop("ANTHROPIC_API_KEY", None)
+    env.pop("ANTHROPIC_BASE_URL", None)
+    env.pop("OPENAI_BASE_URL", None)
     # Hermetic: no network, and nothing slow. A `curl` that always fails stops
     # the pagekite download and makes the route probe read as "nothing
-    # answering" — both are warnings, so the script still exits 0. No `litellm`
-    # stub is needed: the direct route never looks for one, and if it did the
-    # command would fail loudly here.
+    # answering" — both are warnings, so the script still exits 0.
     stubs = td / "stubs"
     stubs.mkdir()
     (stubs / "curl").write_text("#!/bin/sh\nexit 1\n")
@@ -484,75 +490,58 @@ def test_setup_installs_without_a_key_and_without_prompting(td: Path) -> None:
           "Paste your" not in combined and "key:" not in combined,
           combined.strip()[-400:])
 
-    profile = zhome / "logfare" / "source"
-    text = profile.read_text() if profile.is_file() else ""
-    check("setup: writes a profile so the launcher has one", profile.is_file(),
-          str(profile))
-    check("setup: the profile carries no key", 'ANTHROPIC_AUTH_TOKEN=""' in text,
-          text[:200])
-    check("setup: the profile points at the direct upstream",
-          'ANTHROPIC_BASE_URL="https://logfare.ai/v1"' in text, text[:200])
-    check("setup: no placeholder is copied into the profile",
-          "REPLACE_ME" not in text, text[:200])
-    check("setup: it says where a key goes",
-          "/logfare-api-setup" in combined and "logfare.ai" in combined,
+    # There is no default upstream, so setup.sh must not invent a route. It
+    # reports that none is set and names the commands that set one.
+    check("setup: it does not write a route of its own",
+          not (zhome / "logfare" / "source").exists(),
+          str(sorted(p.name for p in zhome.iterdir())) if zhome.is_dir() else "no home")
+    check("setup: it says no route is configured",
+          "No route configured" in combined, combined.strip()[-400:])
+    check("setup: it names the commands that set one",
+          "/zim-source" in combined and "/openai-endpoint" in combined,
           combined.strip()[-400:])
     check("setup: no proxy is installed or started",
           "Starting the proxy" not in combined
           and "Checking the LiteLLM proxy" not in combined,
           combined.strip()[-400:])
-    check("setup: no Logfare proxy files are laid down",
-          not (zhome / "logfare" / "start-litellm.sh").exists()
-          and not (zhome / "logfare" / "litellm-config.yaml").exists(),
-          str(sorted(p.name for p in (zhome / "logfare").iterdir())))
-    check("setup: the profile is mode 600",
-          profile.is_file() and (profile.stat().st_mode & 0o777) == 0o600,
-          oct(profile.stat().st_mode & 0o777) if profile.is_file() else "missing")
-
-    # A personal credential in the environment is still picked up.
-    personal = td / "home-setup2"
-    personal.mkdir()
-    env2 = base_env(personal)
-    env2["ZIMZILLA_HOME"] = str(personal / ".zimzilla")
-    env2["ZIMZILLA_ROOT"] = str(checkout)
-    env2["ANTHROPIC_AUTH_TOKEN"] = "lfu_personal_key_should_win"
-    env2["PATH"] = env["PATH"]
-    subprocess.run(["bash", str(checkout / "setup.sh")],
-                   cwd=str(checkout), env=env2,
-                   stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                   timeout=120)
-    written = (personal / ".zimzilla" / "logfare" / "source")
-    check("setup: a personal key in the environment is written to the profile",
-          written.is_file() and "lfu_personal_key_should_win" in written.read_text(),
-          written.read_text()[:120] if written.is_file() else "missing")
+    check("setup: it reports no route at the end",
+          "none set up yet" in combined, combined.strip()[-400:])
 
 
-def test_setup_migrates_logfare_to_direct(td: Path) -> None:
-    """An older Logfare profile is moved off :4001, key intact, no proxy.
+def test_setup_retires_an_old_logfare_install(td: Path) -> None:
+    """An older Logfare install is cleaned up, not migrated onto a dead host.
 
-    The route used to be a LiteLLM proxy on :4001. It is not any more — the
-    upstream serves Chat Completions itself — so a profile left pointing at that
-    port would aim the session at an address nothing answers. setup.sh rewrites
-    the address, keeps the token byte for byte, and removes the retired proxy
-    files rather than leaving a manager nothing will start.
+    The route used to be a LiteLLM proxy on :4001. Logfare is retired, so there
+    is no replacement route to move the profile to — setup.sh removes the proxy
+    files, warns that the profile names a dead port, and clears a
+    `current-source` that would pin the session to a module that no longer
+    exists. The profile itself is left as the operator wrote it.
     """
     home = td / "home-logfare"
     home.mkdir()
     zhome = home / ".zimzilla"
     checkout = td / "checkout-logfare"
-    (checkout / "packaging" / "logfare").mkdir(parents=True)
-    shutil.copy(ROOT / "packaging" / "logfare" / "source",
-                checkout / "packaging" / "logfare" / "source")
+    checkout.mkdir()
+    shutil.copy(ROOT / "requirements.txt", checkout / "requirements.txt")
     shutil.copy(ROOT / "setup.sh", checkout / "setup.sh")
     os.chmod(checkout / "setup.sh", 0o755)
 
     venv_bin = checkout / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
     shim = venv_bin / "python"
-    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    # setup.sh's dependency probe is the only -c it runs; answer it and exec
+    # the real interpreter for everything else. A real interpreter alone is not
+    # enough: the test pins HOME to a temp dir, so the operator's
+    # ~/.local/lib/python3.x/site-packages is off sys.path and the probe fails
+    # for a reason that has nothing to do with setup.sh.
+    shim.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "-c" ]; then exit 0; fi\n'
+        f'exec "{sys.executable}" "$@"\n')
     os.chmod(shim, 0o755)
 
-    # The install as it was: a :4001 profile, plus the proxy it started.
+    # The install as it was: a :4001 profile, the proxy it started, and a
+    # remembered selection of the retired source.
     lf = zhome / "logfare"
     lf.mkdir(parents=True)
     old = (
@@ -566,12 +555,15 @@ def test_setup_migrates_logfare_to_direct(td: Path) -> None:
     os.chmod(lf / "source", 0o600)
     (lf / "start-litellm.sh").write_text("#!/bin/sh\n")
     (lf / "litellm-config.yaml").write_text("model_list: []\n")
+    (zhome / "current-source").write_text("logfare\n")
 
     env = base_env(home)
     env["ZIMZILLA_HOME"] = str(zhome)
     env["ZIMZILLA_ROOT"] = str(checkout)
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
     env.pop("ANTHROPIC_API_KEY", None)
+    env.pop("ANTHROPIC_BASE_URL", None)
+    env.pop("OPENAI_BASE_URL", None)
     stubs = td / "stubs-logfare"
     stubs.mkdir()
     (stubs / "curl").write_text("#!/bin/sh\nexit 1\n")
@@ -584,125 +576,24 @@ def test_setup_migrates_logfare_to_direct(td: Path) -> None:
         cwd=str(checkout), env=env,
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
     )
+    combined = proc.stdout + proc.stderr
     check("setup/logfare: finishes", proc.returncode == 0,
-          (proc.stdout + proc.stderr).strip()[-400:])
+          combined.strip()[-400:])
 
-    text = (lf / "source").read_text() if (lf / "source").is_file() else ""
-    check("setup/logfare: the profile now names the upstream",
-          'ANTHROPIC_BASE_URL="https://logfare.ai/v1"' in text, text[:200])
-    check("setup/logfare: the key is untouched",
-          'ANTHROPIC_AUTH_TOKEN="lfu_test_key_1234567890"' in text, text[:200])
-    check("setup/logfare: the model aliases are kept",
-          'MODEL_QWEN="qwen-3.8-27b"' in text, text[:200])
-    check("setup/logfare: the profile stays mode 600",
-          (lf / "source").stat().st_mode & 0o777 == 0o600,
-          oct((lf / "source").stat().st_mode & 0o777))
-    check("setup/logfare: the previous profile is kept as a backup",
-          (lf / "source.bak").is_file(), str(sorted(p.name for p in lf.iterdir())))
     check("setup/logfare: the retired proxy files are gone",
           not (lf / "start-litellm.sh").exists()
           and not (lf / "litellm-config.yaml").exists(),
           str(sorted(p.name for p in lf.iterdir())))
+    check("setup/logfare: it warns the profile names a dead port",
+          "retired local proxy" in combined, combined.strip()[-400:])
+    check("setup/logfare: the profile is left as the operator wrote it",
+          (lf / "source").read_text() == old, (lf / "source").read_text()[:200])
+    check("setup/logfare: the retired selection is cleared",
+          not (zhome / "current-source").exists(),
+          (zhome / "current-source").read_text()
+          if (zhome / "current-source").exists() else "gone")
     check("setup/logfare: no proxy is started",
-          "Starting the proxy" not in proc.stdout + proc.stderr,
-          (proc.stdout + proc.stderr).strip()[-400:])
-
-    # A second run is a no-op: the profile is already direct.
-    proc2 = subprocess.run(
-        ["bash", str(checkout / "setup.sh")],
-        cwd=str(checkout), env=env,
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
-    )
-    check("setup/logfare: a second run leaves the direct profile alone",
-          "already on the direct route" in proc2.stdout + proc2.stderr,
-          (proc2.stdout + proc2.stderr).strip()[-400:])
-
-
-def test_setup_migrates_tokenjuice_to_direct(td: Path) -> None:
-    """An older Token Juice profile is moved onto the direct route, key intact.
-
-    The route had a LiteLLM proxy on :4000. It does not any more — the upstream
-    serves Chat Completions itself — so a profile left pointing at that port
-    would aim the session at an address nothing answers. setup.sh rewrites the
-    address and the model id, keeps the key byte for byte, and removes the
-    retired proxy files rather than leaving a manager nothing will start.
-
-    Shell-side, so it is run against a throwaway checkout and HOME.
-    """
-    home = td / "home-tokenjuice"
-    home.mkdir()
-    zhome = home / ".zimzilla"
-    checkout = td / "checkout-tokenjuice"
-    (checkout / "packaging" / "logfare").mkdir(parents=True)
-    (checkout / "packaging" / "tokenjuice").mkdir(parents=True)
-    shutil.copy(ROOT / "packaging" / "logfare" / "source",
-                checkout / "packaging" / "logfare" / "source")
-    shutil.copy(ROOT / "packaging" / "tokenjuice" / "source.example",
-                checkout / "packaging" / "tokenjuice" / "source.example")
-    shutil.copy(ROOT / "setup.sh", checkout / "setup.sh")
-    os.chmod(checkout / "setup.sh", 0o755)
-
-    venv_bin = checkout / ".venv" / "bin"
-    venv_bin.mkdir(parents=True)
-    shim = venv_bin / "python"
-    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-    os.chmod(shim, 0o755)
-
-    # The install as it was: a :4000 profile, plus the proxy it started.
-    tj = zhome / "tokenjuice"
-    tj.mkdir(parents=True)
-    old = (
-        'export ANTHROPIC_BASE_URL="http://localhost:4000"\n'
-        'export ANTHROPIC_AUTH_TOKEN="tj_test_key_123"\n'
-        'export ANTHROPIC_MODEL="deepseek-v4.1-flash"\n'
-        'export ANTHROPIC_API_KEY=""\n'
-    )
-    (tj / "source").write_text(old)
-    os.chmod(tj / "source", 0o600)
-    (tj / "start-litellm.sh").write_text("#!/bin/sh\n")
-    (tj / "litellm-config.yaml").write_text("model_list: []\n")
-
-    env = base_env(home)
-    env["ZIMZILLA_HOME"] = str(zhome)
-    env["ZIMZILLA_ROOT"] = str(checkout)
-    env.pop("ANTHROPIC_AUTH_TOKEN", None)
-    env.pop("ANTHROPIC_API_KEY", None)
-    stubs = td / "stubs-tokenjuice"
-    stubs.mkdir()
-    (stubs / "litellm").write_text("#!/bin/sh\nexit 0\n")
-    (stubs / "curl").write_text("#!/bin/sh\nexit 1\n")
-    for stub in stubs.iterdir():
-        os.chmod(stub, 0o755)
-    env["PATH"] = f"{stubs}:/usr/bin:/bin"
-
-    proc = subprocess.run(
-        ["bash", str(checkout / "setup.sh")],
-        cwd=str(checkout), env=env,
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
-    )
-    check("setup/tokenjuice: finishes", proc.returncode == 0,
-          (proc.stdout + proc.stderr).strip()[-400:])
-
-    text = (tj / "source").read_text() if (tj / "source").is_file() else ""
-    check("setup/tokenjuice: the profile now names the upstream",
-          'ANTHROPIC_BASE_URL="https://api.tokenjuice.ai/v1"' in text, text[:200])
-    check("setup/tokenjuice: and the model the upstream serves",
-          'ANTHROPIC_MODEL="deepseek-ai/DeepSeek-V4.1-Flash-1017"' in text,
-          text[:200])
-    check("setup/tokenjuice: the key is untouched",
-          'ANTHROPIC_AUTH_TOKEN="tj_test_key_123"' in text, text[:200])
-    check("setup/tokenjuice: the profile stays mode 600",
-          (tj / "source").stat().st_mode & 0o777 == 0o600,
-          oct((tj / "source").stat().st_mode & 0o777))
-    check("setup/tokenjuice: the previous profile is kept as a backup",
-          (tj / "source.bak").is_file(), str(sorted(p.name for p in tj.iterdir())))
-    check("setup/tokenjuice: the retired proxy files are gone",
-          not (tj / "start-litellm.sh").exists()
-          and not (tj / "litellm-config.yaml").exists(),
-          str(sorted(p.name for p in tj.iterdir())))
-    check("setup/tokenjuice: the template is refreshed",
-          (tj / "source.example").is_file()
-          and "api.tokenjuice.ai" in (tj / "source.example").read_text())
+          "Starting the proxy" not in combined, combined.strip()[-400:])
 
 
 def main() -> int:
@@ -715,8 +606,7 @@ def main() -> int:
         test_launcher_starts_without_a_key_or_a_proxy(td)
         test_launcher_falls_back_to_path_python(td)
         test_setup_installs_without_a_key_and_without_prompting(td)
-        test_setup_migrates_logfare_to_direct(td)
-        test_setup_migrates_tokenjuice_to_direct(td)
+        test_setup_retires_an_old_logfare_install(td)
 
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")

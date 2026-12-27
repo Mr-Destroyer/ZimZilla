@@ -258,8 +258,11 @@ def test_active_key_recognises_host() -> None:
           s.active_key("https://tokenharbor.ai/") == "tokenharbour")
     check("sources: with no trailing slash too",
           s.active_key("https://tokenharbor.ai") == "tokenharbour")
-    check("sources: a local proxy is still itself",
-          s.active_key("http://localhost:4001") == "logfare")
+    # :4001 was Logfare's proxy. Logfare is retired, so the port must resolve
+    # to nothing rather than to a route whose module no longer exists.
+    check("sources: a retired proxy port resolves to nothing",
+          s.active_key("http://localhost:4001") is None,
+          str(s.active_key("http://localhost:4001")))
     check("sources: an unrelated host is unknown",
           s.active_key("https://api.example.com") is None)
 

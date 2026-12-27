@@ -1,9 +1,8 @@
 """Text-to-image generation, for `/image-gen` and the ``generate_image`` tool.
 
-The harness talks to Logfare for images. Logfare is the default route, its key
-is already the one most sessions carry, and its public status API names which
-of its models serve ``images/generations`` — so the catalog is *read*, not
-baked in, exactly as ``logfare.py`` does for chat models.
+The harness talks to whatever OpenAI-compatible endpoint the session is
+pointed at, using that session's own key. There is no separate image provider:
+an image request is just a different shape on the same route.
 
 Why a separate module rather than a branch in ``openai_compat.py``: an image
 request is a different shape from a chat turn. It has no messages, no tools and
@@ -11,11 +10,10 @@ no streaming; it takes a prompt and a size and returns bytes. Threading that
 through the chat transport would put a second protocol inside the one module
 that exists to translate the first.
 
-The endpoint is always Logfare's direct ``/v1`` root, even when the session is
-pointed at a local proxy or a different upstream. A chat source that does not
-serve images cannot answer this, and falling back to one that does is more
-useful than failing with a 404 from NVIDIA. When the session *is* Logfare, the
-session's own credential is used; otherwise the stored Logfare key is.
+The endpoint is the session's own ``/v1`` root. A route that does not serve
+``images/generations`` answers 404, and that is reported as it is — falling
+back to some other host would send the operator's prompt and key somewhere
+they never chose.
 
 Nothing here echoes a key. A failure names the status code and the upstream's
 own message, with the token redacted if the upstream ever reflects it.
@@ -116,9 +114,9 @@ class Image:
 def _api_root(base_url: str) -> str:
     """The ``/v1`` root under *base_url*, without doubling the ``/v1``.
 
-    ``Config.base_url`` is ``https://logfare.ai/v1`` by default, but a profile
-    written by hand may name the origin alone. Both compose to the same image
-    endpoint; ``https://logfare.ai/v1/v1/images/generations`` does not.
+    A profile may name the ``/v1`` root or the origin alone. Both compose to
+    the same image endpoint; ``https://host/v1/v1/images/generations`` does
+    not.
     """
     base = (base_url or "").rstrip("/")
     if base.endswith("/v1"):
@@ -129,27 +127,25 @@ def _api_root(base_url: str) -> str:
 def credentials(cfg=None) -> tuple[str, str, str] | None:
     """``(api_root, token, origin)`` for image generation, or ``None``.
 
-    The session's credential wins when the session is *on* Logfare, because
-    that is the key the operator is already paying with. Otherwise the stored
-    Logfare profile is used: image generation is a Logfare capability here, and
-    a session on NVIDIA or a local proxy has no image route of its own.
+    The session's own route is the image route. There is no separate image
+    provider any more: Logfare used to be the one upstream that served
+    ``images/generations``, and it is retired, so a session pointed at an
+    OpenAI-compatible endpoint that serves images uses that endpoint and its
+    key. A session on a route that does not serve images has no image route,
+    which is the honest answer — inventing one would send the request to a
+    host the operator never chose.
 
     ``origin`` is a path or an env var name, for saying where the key came
     from without showing it.
     """
-    from . import logfare as lf
-
-    base = str(getattr(cfg, "base_url", "") or "")
-    if lf.is_logfare(base):
-        token = (getattr(cfg, "auth_token", None)
-                 or getattr(cfg, "api_key", None) or "").strip()
-        if token:
-            return _api_root(base), token, "session"
-    creds = lf.load_credentials()
-    if creds is None:
+    base = str(getattr(cfg, "base_url", "") or "").strip()
+    if not base:
         return None
-    token, _model, origin = creds
-    return lf.DIRECT_BASE_URL, token, origin
+    token = (getattr(cfg, "auth_token", None)
+             or getattr(cfg, "api_key", None) or "").strip()
+    if not token:
+        return None
+    return _api_root(base), token, "session"
 
 
 def available(cfg=None) -> bool:
@@ -158,15 +154,15 @@ def available(cfg=None) -> bool:
 
 
 def list_models(*, use_cache: bool = True):
-    """``(models, error)`` for Logfare's image catalog.
+    """``(models, error)`` for the image catalog, or ``(None, reason)``.
 
-    ``models`` is ``None`` on a failed fetch, ``[]`` for a genuinely empty
-    catalog. The entries are ``logfare.Model`` objects, so the caller gets the
-    same status and uptime fields the chat picker shows.
+    There is no catalog to read any more. Logfare's status API named which of
+    its models served ``images/generations``; with it retired, the only list
+    this harness can honestly give is the declared one, and a caller that
+    wants a live list should ask the endpoint it is actually pointed at.
     """
-    from . import logfare as lf
+    return None, "no image catalog — the route is retired; see /zim-source"
 
-    return lf.fetch_image_models(use_cache=use_cache)
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +249,7 @@ def parse_args(args: list[str]) -> tuple[Options, str]:
 
 USAGE = (
     "usage: /image-gen [--model M] [--size WxH] [--dest PATH] <prompt>\n"
-    "       /image-gen --models   list the image models Logfare serves\n"
+    "       /image-gen --models   list the image models the route serves\n"
     "       /image-gen --help     this text"
 )
 

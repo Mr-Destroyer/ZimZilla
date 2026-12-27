@@ -667,10 +667,13 @@ def test_active_key_does_not_confuse_sources(tmp: Path) -> None:
          mock.patch.object(s, "ZIMZILLA_HOME", zhome):
         check("sources: 8377 is antseed",
               s.active_key("http://localhost:8377") == "antseed")
-        check("sources: 4001 is logfare",
-              s.active_key("http://localhost:4001") == "logfare")
-        check("sources: tokenjuice is identified by its upstream host",
-              s.active_key("https://api.tokenjuice.ai/v1") == "tokenjuice")
+        # Both were retired with their modules; neither may resolve.
+        check("sources: 4001 (retired Logfare proxy) resolves to nothing",
+              s.active_key("http://localhost:4001") is None,
+              str(s.active_key("http://localhost:4001")))
+        check("sources: the retired tokenjuice host resolves to nothing",
+              s.active_key("https://api.tokenjuice.ai/v1") is None,
+              str(s.active_key("https://api.tokenjuice.ai/v1")))
         check("sources: 4000 is no longer anyone's proxy",
               s.active_key("http://localhost:4000") is None,
               str(s.active_key("http://localhost:4000")))

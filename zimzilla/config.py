@@ -11,14 +11,16 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 # The harness talks the Anthropic Messages protocol to whatever endpoint
 # ANTHROPIC_BASE_URL points at, or Chat Completions to an endpoint that serves
-# it. By default that is Logfare directly (https://logfare.ai/v1), whose default
-# model is deepseek-v4.1-flash. There is no local LiteLLM proxy in the default
-# path: the upstream serves Chat Completions itself.
+# it. There is no default upstream: the harness is an open bench, and a fresh
+# install has no route until the operator picks one with /zim-source or
+# /openai-endpoint. An empty base_url is what makes the first-run invitation
+# fire instead of a request to a host nobody chose. There is no local LiteLLM
+# proxy in the default path: the upstream serves Chat Completions itself.
 #
 # Prices are USD per million tokens and are *estimates* for CLI accounting —
 # they are not billing-accurate. Unknown models fall back to DEFAULT_PRICE.
 
-DEFAULT_BASE_URL = "https://logfare.ai/v1"
+DEFAULT_BASE_URL = ""
 DEFAULT_MODEL = "deepseek-v4.1-flash"
 
 # The harness dotdir. setup.sh installs the doctrine file, the source profiles
@@ -180,18 +182,16 @@ PRICING: dict[str, tuple[float, float]] = {
     "deepseek-v4.1-flash": (0.28, 0.42),
     "qwen-3.8-27b": (0.20, 0.60),
     "gemma-4-26b": (0.10, 0.30),
-    "logfare/auto": (0.50, 1.50),
 }
 
 DEFAULT_PRICE = (1.00, 3.00)
 
 # Models offered by /model when the user types a bare index or `list`.
 #
-# A *snapshot*, not the truth: the live list is fetched from the upstream's own
-# status API (see zimzilla/logfare.py and sources.models_for). This is the
-# default (Logfare) set, used when the endpoint is not one of the known proxies
-# — and the fallback when a fetch has not happened yet. Anything the upstream
-# does not serve comes back "Model not found" (404) at request time.
+# A *snapshot*, not the truth: a source that publishes a catalog is read live
+# (see sources.models_for). This is the fallback used when the endpoint is not
+# one of the known sources, or when a fetch has not happened yet. Anything the
+# upstream does not serve comes back "Model not found" (404) at request time.
 KNOWN_MODELS: list[str] = [
     "deepseek-v4.1-flash",
     "deepseek-v4-pro-0813",
@@ -200,7 +200,6 @@ KNOWN_MODELS: list[str] = [
     "glm-5.3-flash",
     "kimi-k2.6",
     "claude-haiku-5-5",
-    "logfare/auto",
     "qwen-3.8-27b",
 ]
 
@@ -399,8 +398,8 @@ class Config:
         answering. The route's own alias map is what says the two are the same
         model.
 
-        Derived rather than stored, so switching route (``/zim-logfare``,
-        ``/zim-tokenjuice``, a hosted gateway) or a rotated suffix is reflected
+        Derived rather than stored, so switching route (``/zim-source``, a
+        hosted gateway) or a rotated suffix is reflected
         on the next render without the alias being copied into a second place.
         See ``sources.display_model`` — total, and falls back to ``model``.
         """

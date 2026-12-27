@@ -668,8 +668,10 @@ def test_active_key_recognises_host() -> None:
           s.active_key("https://api.beatapi.io") == "beatapi")
     check("host: it is a builtin, so a selection survives a launch",
           "beatapi" in s.BUILTIN_KEYS)
-    check("host: the port path still works",
-          s.active_key("http://localhost:4001") == "logfare")
+    # :4001 was Logfare's proxy, retired with it. The port must not resolve.
+    check("host: a retired proxy port resolves to nothing",
+          s.active_key("http://localhost:4001") is None,
+          str(s.active_key("http://localhost:4001")))
 
 
 def test_apply_and_guard(tmp: Path) -> None:

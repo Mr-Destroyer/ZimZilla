@@ -25,6 +25,7 @@ No test here touches the network: every fetch is served by a stub urlopen.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -609,6 +610,93 @@ def test_tui_surfaces() -> None:
           hasattr(nousai_mod, "applies_to_default_endpoint"))
 
 
+def test_models_and_model_commands_show_all_free_models() -> None:
+    """Typing /models on Nousai must list every free model, and /model must too.
+
+    The live catalog also carries metered chat entries; those are not offered.
+    This drives the real app against an offline stub so a missing free entry,
+    a metered leak, or the old /model NameError regression is caught here.
+    """
+    from zimzilla import nousai as ns
+    from zimzilla import sources as s
+    from zimzilla.config import Config
+    from zimzilla.ui.app import ZimZillaApp
+
+    metered = "qwen/qwen-4-metered"
+    payload = {"object": "list", "data": list(CATALOG["data"]) + [
+        {"id": metered, "object": "model", "created": 1763000000,
+         "owned_by": "Qwen"},
+    ]}
+    free_ids = CHAT
+
+    async def _run() -> None:
+        with tempfile.TemporaryDirectory() as td:
+            wd = Path(td)
+            cfg = Config.from_env(workdir=wd, api_key="x",
+                                  base_url=ns.API_BASE_URL, boot_rain=False)
+            cfg.state_dir = wd / "ui-state"
+            cfg.model = ns.DEFAULT_MODEL
+            app = ZimZillaApp(cfg)
+            with mock.patch.object(
+                    ns, "load_credentials",
+                    lambda: ("nous-sk-test-key-abcdefghijkl", "", "test")), \
+                 mock.patch("urllib.request.urlopen",
+                            _stub(payload=payload)), \
+                 mock.patch.object(ZimZillaApp,
+                                   "_warm_nousai_catalog"):
+                ns.clear_cache()
+                async with app.run_test(size=(110, 40)) as pilot:
+                    app.pop_screen()
+                    await pilot.pause()
+
+                    def transcript() -> str:
+                        return "\n".join(
+                            x.text for x in app.query_one("#transcript").lines)
+
+                    app._handle_command("/models")
+                    for _ in range(150):
+                        await asyncio.sleep(0.02)
+                        await pilot.pause()
+                        if "NOUSAI — FREE MODELS" in transcript():
+                            break
+                    blob = transcript()
+                    check("ui: /models lists every free Nousai model",
+                          all(mid in blob for mid in free_ids), blob[-400:])
+                    check("ui: /models does not list metered models",
+                          metered not in blob, blob[-400:])
+
+                    # /model must show the same free list and must not crash on
+                    # the catalog note (the old ns_catalog NameError).
+                    app._handle_command("/model")
+                    await pilot.pause()
+                    blob = transcript()
+                    check("ui: /model lists every free Nousai model",
+                          all(mid in blob for mid in free_ids), blob[-400:])
+                    check("ui: /model prices them free, not unpriced",
+                          "unpriced" not in blob, blob[-400:])
+
+                    app._handle_command(
+                        f"/model {free_ids[1]}")
+                    await pilot.pause()
+                    check("ui: a free Nousai model can be selected",
+                          app.cfg.model == free_ids[1], app.cfg.model)
+
+                    app._handle_command(f"/model {metered}")
+                    await pilot.pause()
+                    check("ui: a metered Nousai model is refused",
+                          app.cfg.model == free_ids[1], app.cfg.model)
+
+                    check("cache: cached_free_ids returns only free chat ids",
+                          ns.cached_free_ids() == free_ids,
+                          str(ns.cached_free_ids()))
+                    check("sources: models_for offers only free chat ids",
+                          s.models_for(ns.API_BASE_URL) == tuple(free_ids),
+                          str(s.models_for(ns.API_BASE_URL)))
+            ns.clear_cache()
+
+    asyncio.run(_run())
+
+
 def test_nothing_ships_a_credential() -> None:
     pkg = ROOT / "packaging"
     leaked = [str(p.relative_to(ROOT)) for p in pkg.rglob("*")
@@ -663,6 +751,7 @@ def main() -> int:
         test_sources_registry_dispatch()
         test_discovery_needs_a_profile()
         test_tui_surfaces()
+        test_models_and_model_commands_show_all_free_models()
         test_nothing_ships_a_credential()
     finally:
         for k, v in saved.items():

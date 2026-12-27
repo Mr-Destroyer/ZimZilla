@@ -9,11 +9,14 @@ The operator asked for two things:
      saved upstream then rank it, nvidia, tryflama, deepai/zim-zimthegoat,
      kenari"
 
-Both halves are the same bug. Logfare's shipped profile is a *template* — its
-token is ``lfu_REPLACE_ME`` — so a machine with an NVIDIA key saved still came
+Both halves are the same bug. Logfare's shipped profile was a *template* — its
+token was ``lfu_REPLACE_ME`` — so a machine with an NVIDIA key saved still came
 up on a route with no credential, and the first turn was refused while a
 working key sat on disk. The default was "Logfare" rather than "whatever the
 operator actually set up".
+
+Logfare and TryFlama are now retired outright, so the order starts nvidia,
+deepai, kenari and there is no shipped template to be fooled by.
 
 What this pins:
 
@@ -24,16 +27,17 @@ What this pins:
 2. **A remembered selection with no credential does not.** A key that was
    deleted or rotated must not pin the session to a route that cannot answer.
 
-3. **With several keys and no choice, the ranking decides** — nvidia, tryflama,
-   deepai, kenari, in that order, exactly as asked.
+3. **With several keys and no choice, the ranking decides** — nvidia, deepai,
+   kenari, in that order.
 
-4. **A template is not a credential.** Logfare's shipped profile carries a
-   placeholder token; counting it as a key is what made the old default look
-   set up when it was not.
+4. **A template is not a credential.** A profile carrying a placeholder token
+   is not a key; counting it as one is what made the old default look set up
+   when it was not.
 
 5. **Nothing set up means nothing is changed.** ``launch_source`` returns
-   ``None`` and the caller keeps the route the launcher gave it, so a fresh
-   install still opens on Logfare and the first-run message does its job.
+   ``None`` and the caller keeps the route the launcher gave it. With no
+   default upstream any more, that means the route stays unset and the
+   first-run invitation does its job.
 
 6. **The launcher and the harness agree.** ``packaging/zimzilla`` cannot import
    Python, so it repeats the order in shell. The two lists are compared here —
@@ -111,13 +115,21 @@ def _with_home(home: Path):
     patched instead, which is what the code actually reads.
     """
     from zimzilla import (crownllm, dashpacket, deepcode, gemini, inferbase,
-                          inferx, kenari, logfare, nvidia, tryflama, wandb)
+                          inferx, kenari, nvidia, wandb)
 
     patches = [
         mock.patch.object(sources_mod, "ZIMZILLA_HOME", home),
         mock.patch.dict(os.environ, _env(home), clear=True),
+        # DeepAI resolves a key from the installed DeepAI Code app's saved
+        # secret as its last resort, and that path is outside ZIMZILLA_HOME.
+        # On a box where the app is installed, every ranking case below would
+        # find a real DeepAI key and answer "deepai" regardless of the fake
+        # home — which is a test that passes or fails on what the operator
+        # happens to have installed. Pinned to a path that cannot exist.
+        mock.patch.object(deepcode, "SECRETS_PATH",
+                          home / "no-such-deepai-app" / "secrets.bin"),
     ]
-    for mod in (nvidia, tryflama, kenari, logfare, gemini, wandb, inferx,
+    for mod in (nvidia, kenari, gemini, wandb, inferx,
                 inferbase, dashpacket, crownllm):
         if hasattr(mod, "PROFILE"):
             patches.append(mock.patch.object(
@@ -167,15 +179,16 @@ def test_a_remembered_selection_without_a_key_does_not_win() -> None:
 # ---------------------------------------------------------------------------
 
 def test_the_ranking_is_the_one_that_was_asked_for() -> None:
-    """nvidia, tryflama, deepai, kenari — in that order."""
+    """nvidia, deepai, kenari — in that order."""
     order = list(sources_mod.LAUNCH_ORDER)
-    head = order[:4]
+    head = order[:3]
     check("ranking: nvidia is first", head[0] == "nvidia", str(head))
-    check("ranking: tryflama is second", head[1] == "tryflama", str(head))
-    check("ranking: deepai is third", head[2] == "deepai", str(head))
-    check("ranking: kenari is fourth", head[3] == "kenari", str(head))
-    check("ranking: logfare is last, as the fallback",
-          order[-1] == "logfare", str(order[-1]))
+    check("ranking: deepai is second", head[1] == "deepai", str(head))
+    check("ranking: kenari is third", head[2] == "kenari", str(head))
+    check("ranking: no retired source is ranked",
+          not ({"logfare", "tryflama", "tokenjuice", "flex"}
+               & set(order)),
+          str({"logfare", "tryflama", "tokenjuice", "flex"} & set(order)))
     check("ranking: no source is listed twice",
           len(order) == len(set(order)),
           str([k for k in set(order) if order.count(k) > 1]))
@@ -184,8 +197,8 @@ def test_the_ranking_is_the_one_that_was_asked_for() -> None:
 def test_every_ranked_source_is_a_real_one() -> None:
     """A typo in the order would silently skip a source forever."""
     known = set(sources_mod.BUILTIN_KEYS) | set(sources_mod.DIRECT_ONLY) | {
-        "logfare", "tokenjuice", "iteracompute", "infronai", "antseed",
-        "deepai", "nvidia", "wandb", "gemini", "kenari", "tryflama",
+        "iteracompute", "infronai", "antseed",
+        "deepai", "nvidia", "wandb", "gemini", "kenari",
         "dashpacket", "crownllm", "numes", "respan", "unorouter",
         "unrestricted", "aihubmix", "beatapi", "coarena", "moonmath",
         "openrouter", "tokenharbour", "inferx", "inferbase",
@@ -197,11 +210,12 @@ def test_every_ranked_source_is_a_real_one() -> None:
 def test_the_ranking_picks_the_best_key_that_exists() -> None:
     """With several keys saved and no choice, the order decides."""
     cases = [
-        ({"nvidia": "nvapi", "tryflama": "tf", "kenari": "kn"}, "nvidia"),
-        ({"tryflama": "tf", "kenari": "kn"}, "tryflama"),
+        ({"nvidia": "nvapi", "deepai": "dp", "kenari": "kn"}, "nvidia"),
         ({"deepai": "dp", "kenari": "kn"}, "deepai"),
         ({"kenari": "kn", "gemini": "gm"}, "kenari"),
         ({"gemini": "gm", "wandb": "wb"}, "gemini"),
+        ({"wandb": "wb", "inferx": "ix"}, "wandb"),
+        ({"inferx": "ix", "inferbase": "ib"}, "inferx"),
     ]
     for keys, want in cases:
         with tempfile.TemporaryDirectory() as td:
@@ -215,19 +229,19 @@ def test_the_ranking_picks_the_best_key_that_exists() -> None:
 # ---------------------------------------------------------------------------
 
 def test_a_template_profile_is_not_a_credential() -> None:
-    """Logfare's shipped profile carries a placeholder, not a key.
+    """A profile carrying a placeholder is not a key.
 
     Counting it as one is exactly what made the old default look set up when it
-    was not — the session opened on Logfare, the boot screen said the key was
-    present, and the first turn was refused.
+    was not — the session opened on a route with no credential, the boot screen
+    said the key was present, and the first turn was refused. Logfare's shipped
+    template is gone, but a hand-written profile can still carry one.
     """
     with tempfile.TemporaryDirectory() as td:
-        home = _home(Path(td), {"logfare": "lfu_REPLACE_ME"})
+        home = _home(Path(td), {"nvidia": "nvapi_REPLACE_ME"})
         with _with_home(home):
             check("template: it is not counted as a key",
-                  not sources_mod._has_credential("logfare"))
+                  not sources_mod._has_credential("nvidia"))
             # And a real key on another source still wins.
-            (home / "nvidia").mkdir()
             (home / "nvidia" / "source").write_text(
                 'export ANTHROPIC_AUTH_TOKEN="nvapi-real"\n', encoding="utf-8")
             check("template: a real key elsewhere is preferred",
@@ -244,12 +258,11 @@ def test_nothing_set_up_leaves_the_route_alone() -> None:
     with tempfile.TemporaryDirectory() as td:
         home = _home(Path(td), {})
         with _with_home(home):
-            # Token Juice's shared profile ships in the tree, so it is a real
-            # credential on a fresh checkout — that is by design, and it is why
-            # this asserts the *shape* rather than a specific key.
+            # Nothing ships a profile any more, so an empty home has no
+            # credential anywhere and the answer must be None — the caller
+            # keeps the (unset) route and the first-run invitation fires.
             got = sources_mod.launch_source()
-            check("empty: the answer is a source or None",
-                  got is None or isinstance(got, str), str(got))
+            check("empty: nothing set up means None", got is None, str(got))
 
 
 # ---------------------------------------------------------------------------
@@ -284,11 +297,11 @@ def test_the_launcher_skips_a_template_profile() -> None:
 
 
 def test_setup_reports_the_route_a_launch_will_use() -> None:
-    """The installer's closing message must not claim Logfare unconditionally."""
+    """The installer's closing message must not claim a route unconditionally."""
     setup = (ROOT / "setup.sh").read_text(encoding="utf-8")
     check("setup: it computes the launch route",
           "_launch_route" in setup)
-    check("setup: it does not print a bare Logfare route",
+    check("setup: it does not print a bare default route",
           'printf \'  Route:  %s\\n\' "$DIRECT_BASE_URL"' not in setup)
 
 
@@ -312,11 +325,11 @@ def test_the_listing_is_sorted_by_the_ranking() -> None:
     check("listing: an unranked source sorts last, not first",
           sources_mod.rank("not-a-real-source") == len(order),
           str(sources_mod.rank("not-a-real-source")))
-    check("listing: nvidia sorts before logfare",
-          sources_mod.rank("nvidia") < sources_mod.rank("logfare"))
-    check("listing: logfare is the last ranked source",
-          sources_mod.rank("logfare") == len(order) - 1,
-          str(sources_mod.rank("logfare")))
+    check("listing: nvidia sorts before infronai",
+          sources_mod.rank("nvidia") < sources_mod.rank("infronai"))
+    check("listing: infronai is the last ranked source",
+          sources_mod.rank("infronai") == len(order) - 1,
+          str(sources_mod.rank("infronai")))
 
     # The screen itself: the two loops that build it must both sort.
     app = (ROOT / "zimzilla" / "ui" / "app.py").read_text(encoding="utf-8")

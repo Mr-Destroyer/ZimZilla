@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # zimzilla — launcher.
 #
-# Starts the harness. The default route is Logfare over Chat Completions at
-# https://logfare.ai/v1 — direct, with no local LiteLLM proxy. A proxy is only
+# Starts the harness. There is no default upstream: the route comes from a
+# source profile, an inherited ANTHROPIC_BASE_URL, or the operator's own
+# /openai-endpoint. With none of those the harness still launches and shows the
+# first-run invitation, because the TUI is where a key gets set. A proxy is only
 # managed when explicitly asked for (ZIMZILLA_NO_PROXY=0), for a route that
 # still uses one. Every argument is forwarded verbatim to `python -m zimzilla`,
 # so `zimzilla --help`, `zimzilla -C ~/proj` etc. all work unchanged.
@@ -10,9 +12,9 @@
 # Configure through environment variables only:
 #
 #   ZIMZILLA_HOME              harness dotdir            (default ~/.zimzilla)
-#   LITELLM_ENV_FILE      profile to source         (default $ZIMZILLA_HOME/logfare/source)
+#   LITELLM_ENV_FILE      profile to source         (default: the chosen source's)
 #   LITELLM_PORT          proxy port                (default 4001)
-#   LITELLM_SERVICE       proxy manager             (default $ZIMZILLA_HOME/logfare/start-litellm.sh)
+#   LITELLM_SERVICE       proxy manager             (default: the chosen source's)
 #   ZIMZILLA_NO_PROXY=1        never touch a proxy (the default)
 #   ZIMZILLA_NO_PROXY=0        manage a local proxy for a route that needs one
 #   ZIMZILLA_WITH_PROXY=1      same as ZIMZILLA_NO_PROXY=0 (explicit opt-in)
@@ -75,8 +77,9 @@ else
 fi
 
 # Which upstream to use. An explicit environment variable always wins; failing
-# that, honour the source last chosen with /zim-logfare or /zim-tokenjuice, so
-# restarting lands back on whichever one was working. Absent either, Logfare.
+# that, honour the source last chosen with a /zim-* command, so restarting lands
+# back on whichever one was working. Absent either, the route is left unset and
+# the harness shows the first-run invitation.
 _env_override="${LITELLM_ENV_FILE:-}"
 _port_override="${LITELLM_PORT:-}"
 _svc_override="${LITELLM_SERVICE:-}"
@@ -102,10 +105,10 @@ fi
 # zimzilla/sources.py; it is repeated here only because this script cannot
 # import Python, and the two are kept in step by tests/test_launch_source.py.
 if [[ -z "$_current_source" ]]; then
-  for _candidate in nvidia tryflama deepai kenari gemini wandb inferx inferbase \
-                    dashpacket sybil nousai crownllm numes respan unorouter \
-                    unrestricted aihubmix beatapi coarena moonmath openrouter \
-                    tokenharbour iteracompute infronai tokenjuice logfare; do
+  for _candidate in nvidia deepai kenari gemini wandb inferx inferbase \
+                    dashpacket sybil nousai prismrouter crownllm numes respan \
+                    unorouter unrestricted aihubmix beatapi coarena moonmath \
+                    openrouter tokenharbour iteracompute infronai; do
     _cand_profile="$ZIMZILLA_HOME/$_candidate/source"
     [[ -r "$_cand_profile" ]] || continue
     # A profile is not a credential. Logfare's template carries a placeholder
@@ -127,10 +130,9 @@ fi
 # park would start that proxy and point the session at it, which is the one
 # thing parking it is meant to prevent.
 #
-# Logfare is NOT parked: `/zim-logfare` is a real switch, and a remembered
-# selection of it is honoured like any other. It also happens to be the default
-# route, so a cleared selection still lands there — the difference is that an
-# explicit one now survives a restart.
+# A remembered selection is honoured like any other. With no selection at all
+# the launcher leaves the route unset rather than inventing one, so the harness
+# shows the first-run invitation instead of sending to a host nobody chose.
 
 # An endpoint already in the environment wins over everything below.
 #
@@ -170,7 +172,7 @@ if [[ "$_skip_profile" != "1" ]]; then
   # at all. That is a session that cannot start, for a reason that is not true.
   case "$_current_source" in
     tokenharbour|openrouter|moonmath|coarena|unorouter|unrestricted|respan|\
-numes|crownllm|kenari|aihubmix|beatapi|tryflama|dashpacket|sybil|nousai|gemini|deepai|wandb)
+numes|crownllm|kenari|aihubmix|beatapi|dashpacket|sybil|nousai|prismrouter|gemini|deepai|wandb)
       if [[ -r "$ZIMZILLA_HOME/$_current_source/source" ]]; then
         LITELLM_ENV_FILE="${_env_override:-$ZIMZILLA_HOME/$_current_source/source}"
       fi
@@ -180,9 +182,9 @@ numes|crownllm|kenari|aihubmix|beatapi|tryflama|dashpacket|sybil|nousai|gemini|d
 fi
 
 if [[ "$_current_source" == "iteracompute" ]]; then
-  # A local proxy, like Logfare — but the profile is the operator's own key, so
-  # there is nothing shipped to fall back to. When it is missing, fall through
-  # to Logfare rather than dying fail-closed on a route the operator has not
+  # A local proxy, but the profile is the operator's own key, so there is
+  # nothing shipped to fall back to. When it is missing, fall through to the
+  # unset route rather than dying fail-closed on a route the operator has not
   # finished setting up: `/iteracompute-api-setup` is the command that fixes it,
   # and a session that cannot start cannot run it.
   _ic_profile="$ZIMZILLA_HOME/iteracompute/source"
@@ -198,9 +200,9 @@ fi
 if [[ "$_current_source" == "infronai" ]]; then
   # The same fail-open arrangement as IteraCompute: a local proxy whose profile
   # is the operator's own, so there is nothing shipped to fall back to. When it
-  # is missing, fall through to Logfare rather than dying fail-closed on a route
-  # that has not been set up — `/infronai-api-setup` is the command that fixes
-  # it, and a session that cannot start cannot run it.
+  # is missing, fall through to the unset route rather than dying fail-closed on
+  # a route that has not been set up — `/infronai-api-setup` is the command that
+  # fixes it, and a session that cannot start cannot run it.
   _inf_profile="$ZIMZILLA_HOME/infronai/source"
   _inf_service="$ZIMZILLA_HOME/infronai/start-litellm.sh"
   if [[ -r "$_inf_profile" && -x "$_inf_service" ]]; then
@@ -208,26 +210,6 @@ if [[ "$_current_source" == "infronai" ]]; then
     LITELLM_PORT="${_port_override:-4003}"
     LITELLM_SERVICE="${_svc_override:-$_inf_service}"
     LITELLM_LOG="${LITELLM_LOG:-/tmp/litellm-infron.log}"
-  fi
-fi
-
-if [[ "$_current_source" == "tokenjuice" ]]; then
-  # Direct route: no proxy, no port, nothing to start. The profile is the whole
-  # install — it carries the key and the upstream URL, so sourcing it below is
-  # enough, and the "not the local proxy" check that follows turns the proxy
-  # handling off by itself. Prefer the installed profile; fall back to the
-  # standalone deepseek-claude layout for a machine that had one before
-  # ZimZilla was installed.
-  _tj_profile="$ZIMZILLA_HOME/tokenjuice/source"
-  [[ -r "$_tj_profile" ]] || _tj_profile="$HOME/claude-source/deepseek-claude"
-  # The shared profile ships in the tree, so a fresh clone has a working route
-  # with no signup. A personal profile or the older home layout always wins.
-  [[ -r "$_tj_profile" ]] || _tj_profile="$ZIMZILLA_ROOT/packaging/tokenjuice/source"
-  # Only switch if a profile is actually there; otherwise fall through to
-  # Logfare rather than dying fail-closed on a route that has no key.
-  if [[ -r "$_tj_profile" ]]; then
-    LITELLM_ENV_FILE="${_env_override:-$_tj_profile}"
-    ZIMZILLA_NO_PROXY=1
   fi
 fi
 
@@ -293,10 +275,10 @@ if [[ "$_current_source" == "flex" ]]; then
   fi
 fi
 
-LITELLM_ENV_FILE="${LITELLM_ENV_FILE:-$ZIMZILLA_HOME/logfare/source}"
+LITELLM_ENV_FILE="${LITELLM_ENV_FILE:-}"
 LITELLM_PORT="${LITELLM_PORT:-4001}"
 LITELLM_LOG="${LITELLM_LOG:-/tmp/litellm-zim.log}"
-LITELLM_SERVICE="${LITELLM_SERVICE:-$ZIMZILLA_HOME/logfare/start-litellm.sh}"
+LITELLM_SERVICE="${LITELLM_SERVICE:-}"
 
 ZIMZILLA_REQUIRE_PROXY="${ZIMZILLA_REQUIRE_PROXY:-0}"
 
@@ -366,9 +348,35 @@ if ! ( cd / && "$PY" -c 'import anthropic, textual, rich, yaml' ) >/dev/null 2>&
            pip install -r requirements.txt"
 fi
 
+# --- an older profile still names a retired local proxy ----------------------
+#
+# Logfare and Token Juice are gone, and their :4001 proxy with them. A profile
+# written by an older install still says http://localhost:4001, and nothing
+# answers there any more, so a session updated by the launch-time self-update
+# (which does not run setup.sh) would come up on a dead endpoint and every turn
+# would fail.
+#
+# There is no replacement route to move it to — the harness has no default
+# upstream — so the honest thing is to say so and let the operator pick one.
+# The profile is left untouched: rewriting it to a host that does not exist
+# would be the same bug in a new place.
+# This runs before the profile is sourced, and with no source selected
+# LITELLM_ENV_FILE is empty — so the retired directories are checked directly.
+# A profile there is not a route any more, but it is what an older install left
+# behind and it is what the operator will be confused by.
+for _retired_dir in logfare tokenjuice flex tryflama; do
+  _retired_profile="$ZIMZILLA_HOME/$_retired_dir/source"
+  [[ -r "$_retired_profile" ]] || continue
+  if grep -qE "^export ANTHROPIC_BASE_URL=.*(localhost|127\.0\.0\.1):[0-9]+" \
+       "$_retired_profile" 2>/dev/null; then
+    warn "the $_retired_dir profile names a retired local proxy — nothing answers there"
+    warn "pick a route with /zim-source or /openai-endpoint"
+  fi
+done
+
 # Fail CLOSED only when a proxy was explicitly requested. In the default direct
-# mode there is no profile to insist on: the harness starts on Logfare's direct
-# endpoint and the operator can set a key from inside the TUI.
+# mode there is no profile to insist on: the harness starts with no route and
+# the operator picks one from inside the TUI.
 if [[ "$ZIMZILLA_NO_PROXY" != "1" && ! -r "$LITELLM_ENV_FILE" ]]; then
   die "profile not found: $LITELLM_ENV_FILE
        Refusing to run a proxied session without it: the harness would use
@@ -391,43 +399,13 @@ if [[ "$_skip_profile" != "1" && -r "$LITELLM_ENV_FILE" ]]; then
   fi
 fi
 
-# No profile, no inherited endpoint: start on the built-in direct route. This
-# is the fresh-install-with-ZIMZILLA_SKIP_SETUP case, and the TUI is where the
-# key gets set, so refusing to launch would be the one thing that makes it
-# unfixable from inside the harness.
+# No profile, no inherited endpoint: leave the route unset. This is the
+# fresh-install-with-ZIMZILLA_SKIP_SETUP case. The harness still launches — the
+# TUI is where a key gets set, so refusing to launch would be the one thing that
+# makes it unfixable from inside the harness — and an unset route is what makes
+# it show the first-run invitation instead of sending to a host nobody chose.
 if [[ -z "${ANTHROPIC_BASE_URL:-}" && -z "${OPENAI_BASE_URL:-}" ]]; then
-  export ANTHROPIC_BASE_URL="https://logfare.ai/v1"
   export ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-deepseek-v4.1-flash}"
-fi
-
-# --- an older profile still names the retired Logfare proxy ------------------
-#
-# Logfare went direct: setup.sh no longer installs the :4001 proxy and the
-# launcher no longer starts it unless asked. A profile written by an older
-# install still says http://localhost:4001, and nothing answers there any more,
-# so a session that was updated by the launch-time self-update (which does not
-# run setup.sh) would come up on a dead endpoint and every turn would fail.
-#
-# Move the session onto the direct route and rewrite the profile, so the next
-# launch does not repeat this. A profile that was *not* the Logfare one — or an
-# operator who explicitly asked for the proxy with ZIMZILLA_NO_PROXY=0 — is
-# left exactly as it is.
-if [[ "$ZIMZILLA_NO_PROXY" == "1" && -n "$_sourced_profile" ]] \
-   && grep -qE "^export ANTHROPIC_BASE_URL=.*(localhost|127\.0\.0\.1):${LITELLM_PORT}" \
-        "$_sourced_profile" 2>/dev/null; then
-  export ANTHROPIC_BASE_URL="https://logfare.ai/v1"
-  info "the profile names the retired Logfare proxy — using $ANTHROPIC_BASE_URL"
-  _migrate_tmp="$(mktemp "${TMPDIR:-/tmp}/zimzilla-profile.XXXXXX")"
-  if sed -E \
-       "s|^export ANTHROPIC_BASE_URL=.*|export ANTHROPIC_BASE_URL=\"$ANTHROPIC_BASE_URL\"|" \
-       "$_sourced_profile" > "$_migrate_tmp" 2>/dev/null; then
-    if ! cmp -s "$_sourced_profile" "$_migrate_tmp"; then
-      cp -p "$_sourced_profile" "$_sourced_profile.bak" 2>/dev/null || true
-      cat "$_migrate_tmp" > "$_sourced_profile" 2>/dev/null || true
-      chmod 600 "$_sourced_profile" 2>/dev/null || true
-    fi
-  fi
-  rm -f "$_migrate_tmp"
 fi
 
 # --- only manage a proxy when the profile points at the local one ------------

@@ -24,6 +24,7 @@ from . import kenari as kn_mod
 from . import nvidia as nv_mod
 from . import dashpacket as dp_mod
 from . import nousai as ns_mod
+from . import prismrouter as pt_mod
 from . import numes as nm_mod
 from . import respan as rp_mod
 from . import unrestricted as unr_mod
@@ -58,8 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", "-m", default=None, help=f"model name (default: {DEFAULT_MODEL})")
     parser.add_argument("--base-url", default=None,
                         help="API endpoint (default: $ANTHROPIC_BASE_URL, then "
-                             "$OPENAI_BASE_URL, then Logfare directly at "
-                             "https://logfare.ai/v1)")
+                             "$OPENAI_BASE_URL; with neither, no route is set "
+                             "and the first-run invitation is shown)")
     parser.add_argument("--protocol", default=None,
                         choices=["auto", "anthropic", "openai"],
                         help="wire protocol for the endpoint: auto (default), "
@@ -184,16 +185,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.list_models:
-        # The live catalog when it can be reached, the declared snapshot when it
-        # cannot. This is a one-shot that exits, so one blocking fetch is the
-        # right price for a list that is not a month out of date — and a failure
-        # is reported on stderr rather than silently printing a stale list as
-        # though it were current.
-        models, err = lf_mod.model_ids()
-        if models is None:
-            print(f"zimzilla: {err} — showing the declared list", file=sys.stderr)
-            models = list(KNOWN_MODELS)
-        for m in models:
+        # The declared registry. This used to ask Logfare's status API for a
+        # live catalog and fall back to KNOWN_MODELS when it could not be
+        # reached; Logfare is retired, so there is no single upstream to ask
+        # and the registry is the honest answer. A per-source list is what
+        # `/model` and the `/zim-*` commands are for.
+        for m in KNOWN_MODELS:
             print(m)
         return 0
 
@@ -336,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
                        ("crownllm", cl_mod), ("kenari", kn_mod),
                        ("dashpacket", dp_mod),
                        ("nousai", ns_mod),
+                       ("prismrouter", pt_mod),
                        ("antseed", as_mod),
                        ("aihubmix", ah_mod), ("beatapi", bp_mod),
                        ("moonmath", mm_mod), ("coarena", co_mod),

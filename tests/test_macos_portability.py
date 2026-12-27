@@ -34,12 +34,10 @@ SCRIPTS = [
     "setup.sh",
     "run.sh",
     "packaging/zimzilla",
-    "packaging/logfare/start-litellm.sh",
     "packaging/iteracompute/start-litellm.sh",
     "packaging/infronai/start-litellm.sh",
 ]
 PROXY_MANAGERS = [
-    "packaging/logfare/start-litellm.sh",
     "packaging/iteracompute/start-litellm.sh",
     "packaging/infronai/start-litellm.sh",
 ]

@@ -210,6 +210,14 @@ SYBIL_DIRECT = DirectRoute(base_url="https://api.hub.sybil.com/v1")
 #: wire. See :mod:`zimzilla.nousai`.
 NOUSAI_DIRECT = DirectRoute(base_url="https://nousai.site/api/v1")
 
+#: PrismRouter's route, declared rather than read from a proxy config.
+#:
+#: ``claude.c00l.site/v1`` speaks Chat Completions itself, so — like Sybil,
+#: Nousai and NVIDIA — there is no LiteLLM hop and nothing to start. The alias
+#: map is empty on purpose: the catalog's ids are already the ids that go on the
+#: wire. See :mod:`zimzilla.prismrouter`.
+PRISMROUTER_DIRECT = DirectRoute(base_url="https://claude.c00l.site/v1")
+
 
 #: wandb's route, declared rather than read from a proxy config.
 #:
@@ -305,7 +313,7 @@ DEEPAI_DIRECT = DirectRoute(
 DIRECT_ONLY: frozenset[str] = frozenset({"nvidia", "wandb",
                                          "inferx", "inferbase", "gemini",
                                          "deepai", "dashpacket", "sybil",
-                                         "nousai"})
+                                         "nousai", "prismrouter"})
 
 #: Declared routes for the direct-only sources, keyed like ``MODELS_BY_KEY``.
 DECLARED_ROUTES: dict[str, DirectRoute] = {
@@ -318,6 +326,7 @@ DECLARED_ROUTES: dict[str, DirectRoute] = {
     "dashpacket": DASHPACKET_DIRECT,
     "sybil": SYBIL_DIRECT,
     "nousai": NOUSAI_DIRECT,
+    "prismrouter": PRISMROUTER_DIRECT,
 }
 
 
@@ -806,6 +815,42 @@ NOUSAI_MODELS: tuple[str, ...] = (
     "nous/deepseek-v4.1-flash-1214-uncensored-free",
 )
 
+#: PrismRouter's declared fallback — all models measured present on 2026-12-27,
+#: catalog order preserved. The live fetch (see ``prismrouter.py``) replaces it
+#: as soon as the switch or a warm-up runs. Every entry is free on this route,
+#: which is why the whole catalogue is offered.
+PRISMROUTER_MODELS: tuple[str, ...] = (
+    "MiniMax-M3",
+    "MiniMax-M4",
+    "claude-opus-4-5",
+    "deepseek-v4.1-flash-1214",
+    "fish-audio/s3-pro",
+    "gemini-3.1-flash-lite-image",
+    "gemini-3.8-flash",
+    "gemini-4-carbon",
+    "gemini-4-helium",
+    "gemini-4-hydrogen",
+    "gpt-3.5-turbo",
+    "gpt-6-luna",
+    "gpt-image-1.5",
+    "gpt-oss-120b",
+    "gpt-oss-20b",
+    "grok-4.6",
+    "grok-4.7",
+    "kimi-k3",
+    "kimi-k3.1-pro",
+    "nano-banana-2.1",
+    "prism/auto",
+    "prism/auto-jb",
+    "qwen3.8-27b",
+    "qwen4-35b-a3b",
+    "scary/use/for/rp/only/gpt-6.1-sol",
+    "z/glm-5.2",
+    "z/glm-5.3",
+    "z/glm-5.3-flash",
+    "z/glm-5.4",
+)
+
 MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "iteracompute": ITERACOMPUTE_MODELS,
     "infronai": INFRONAI_MODELS,
@@ -819,6 +864,7 @@ MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "dashpacket": DASHPACKET_MODELS,
     "sybil": SYBIL_MODELS,
     "nousai": NOUSAI_MODELS,
+    "prismrouter": PRISMROUTER_MODELS,
 }
 
 
@@ -946,11 +992,19 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
         if key == "nousai":
             # Same shape again: the catalogue is key-gated (401 without a
             # credential), so the generic probe would warm nothing. The module's
-            # own cache is filled by the switch and by /nousai-models, and it is
-            # every chat id the endpoint serves — which is what `/model` must
-            # offer.
+            # own cache is filled by the switch and by /nousai-models, and only
+            # the free chat ids are offered — metered entries are never
+            # selectable here.
             from . import nousai as ns_mod
-            cached = ns_mod.cached_ids()
+            cached = ns_mod.cached_free_ids()
+            return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
+        if key == "prismrouter":
+            # Same shape again: the catalogue is key-gated (401 without a
+            # credential), so the generic probe would warm nothing. The module's
+            # own cache is filled by the switch and by /prismrouter-models, and
+            # it is every catalog id — all of them are free on this route.
+            from . import prismrouter as pt_mod
+            cached = pt_mod.cached_ids()
             return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
         from . import openai_compat as oa_mod
         probed = oa_mod.cached_ids(DECLARED_ROUTES[key].base_url)
@@ -1100,6 +1154,9 @@ def catalog_models(key: str) -> list | None:
     if key == "nousai":
         from . import nousai as ns_mod
         return ns_mod.cached_models()
+    if key == "prismrouter":
+        from . import prismrouter as pt_mod
+        return pt_mod.cached_models()
     return None
 
 
@@ -1262,6 +1319,16 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
             return (0.0, 0.0)
         from . import nousai as ns_mod
         return ns_mod.price_for(model, cached)
+    if key == "prismrouter":
+        # Every model on PrismRouter is free, so (0, 0) is the true answer warm
+        # or cold; a pinned model gets its published rate (zero) as soon as the
+        # catalogue is read. A cold cache must not fall through to the estimate
+        # table and bill a free model at DEFAULT_PRICE.
+        cached = catalog_models(key)
+        if not cached:
+            return (0.0, 0.0)
+        from . import prismrouter as pt_mod
+        return pt_mod.price_for(model, cached)
     if key == "unrestricted":
         # NOT the NVIDIA case: this catalogue publishes real dollars per million
         # tokens, so a warm cache prices a model exactly and must be believed
@@ -1476,6 +1543,14 @@ def _profile_candidates(key: str) -> list[Path]:
         return [
             ZIMZILLA_HOME / "nousai" / "source",
         ]
+    if key == "prismrouter":
+        # No credential ships, and none could: a PrismRouter key is the
+        # operator's own. Until /prismrouter-api-setup writes this file the
+        # source is not discovered, which is what makes /zim-prismrouter name
+        # the setup command instead of failing at request time.
+        return [
+            ZIMZILLA_HOME / "prismrouter" / "source",
+        ]
     return []
 
 
@@ -1581,6 +1656,13 @@ def discover() -> dict[str, Source]:
     nousai = _build("nousai", "Nousai", 0, "nous/deepseek-v4.1-flash-free")
     if nousai:
         found["nousai"] = nousai
+    # And PrismRouter: direct-only, and its catalogue is key-gated, so without
+    # a profile there is nothing to list and the route is absent until
+    # /prismrouter-api-setup has run.
+    prismrouter = _build("prismrouter", "PrismRouter", 0,
+                         "deepseek-v4.1-flash-1214")
+    if prismrouter:
+        found["prismrouter"] = prismrouter
     return found
 
 
@@ -1624,7 +1706,7 @@ def switchable(exclude: str | None = None) -> list[str]:
                 "coarena",
                 "infronai",
                 "iteracompute", "antseed", "nvidia", "wandb", "inferx",
-                "inferbase", "dashpacket", "sybil"):
+                "inferbase", "dashpacket", "sybil", "nousai", "prismrouter"):
         if key == exclude or key in UNDER_CONSTRUCTION:
             continue
         if key in found:
@@ -1661,6 +1743,22 @@ SETUP_COMMANDS: dict[str, str] = {
 #: tell the operator to set a key for one of these: there is no key to set, and
 #: the route already works.
 NO_KEY_SOURCES: frozenset[str] = frozenset({"antseed"})
+
+#: Strings that mean "nobody has put a key here yet". A shipped profile is a
+#: template, so its token is one of these — and a template must never be
+#: mistaken for a credential, or the harness sends ``REPLACE_ME`` upstream and
+#: reports the 401 as if the account were broken. This lived in ``logfare.py``
+#: until that module was retired; it is a property of every profile, not of one
+#: upstream, so it belongs here.
+PLACEHOLDERS = ("replace_me", "your_key", "yourkey", "example", "changeme")
+
+
+def is_placeholder_token(value: str | None) -> bool:
+    """Whether *value* is a template marker rather than a real key."""
+    low = (value or "").strip().lower()
+    if not low:
+        return True
+    return any(marker in low for marker in PLACEHOLDERS)
 
 #: Upstreams removed from the shelf. They keep no setup command so no first-run
 #: or error path can send an operator to a slash command that no longer exists.
@@ -1725,6 +1823,7 @@ LAUNCH_ORDER: tuple[str, ...] = (
     "dashpacket",
     "sybil",
     "nousai",
+    "prismrouter",
     "crownllm",
     "numes",
     "respan",
@@ -1800,7 +1899,14 @@ def _has_credential(key: str) -> bool:
     mod = _credential_module(key)
     if mod is not None:
         try:
-            return bool(mod.has_key())
+            if not mod.has_key():
+                return False
+            # A module that answers "yes" may be reading a template. Ask it for
+            # the token and check it, so a shipped placeholder is not counted as
+            # a key — the bug that made a fresh install look set up.
+            creds = mod.load_credentials()
+            token = creds[0] if creds else None
+            return not is_placeholder_token(token)
         except Exception:  # noqa: BLE001 - a broken profile is "no credential"
             return False
     src = discover().get(key)
@@ -1866,9 +1972,11 @@ def _credential_module(key: str):
     from . import iteracompute as ic_mod
     from . import nvidia as nv_mod
     from . import nousai as ns_mod
+    from . import prismrouter as pt_mod
     return {
         "nvidia": nv_mod, "deepai": deepai_mod,
         "iteracompute": ic_mod, "infronai": inf_mod, "nousai": ns_mod,
+        "prismrouter": pt_mod,
         **_gateway_module_map(),
     }.get(key)
 
@@ -1893,6 +2001,7 @@ def _gateway_module_map() -> dict:
     from . import numes as nm_mod
     from . import nousai as ns_mod
     from . import openrouter as or_mod
+    from . import prismrouter as pt_mod
     from . import respan as rp_mod
     from . import tokenharbour as th_mod
     from . import sybil as sb_mod
@@ -1908,6 +2017,7 @@ def _gateway_module_map() -> dict:
         "respan": rp_mod, "numes": nm_mod, "crownllm": cl_mod,
         "kenari": kn_mod, "sybil": sb_mod,
         "dashpacket": dp_mod, "nousai": ns_mod,
+        "prismrouter": pt_mod,
     }
 
 
@@ -2052,6 +2162,7 @@ def active_key(base_url: str) -> str | None:
     from . import crownllm as cl_mod
     from . import sybil as sb_mod
     from . import nousai as ns_mod
+    from . import prismrouter as pt_mod
     from . import kenari as kn_mod
     from . import deepcode as deepai_mod
     from . import dashpacket as dp_mod
@@ -2144,6 +2255,11 @@ def active_key(base_url: str) -> str | None:
     # profile has no file for discover() to find.
     if ns_mod.is_nousai(base_url):
         return "nousai"
+    # And PrismRouter, reached directly and identified by host for the same
+    # reason: there is no port to match on, and a session launched from an
+    # environment profile has no file for discover() to find.
+    if pt_mod.is_prismrouter(base_url):
+        return "prismrouter"
     # Checked before the port match, and by port rather than by name: the buyer
     # hands out a plain http://localhost:8377 with no "antseed" in it, and the
     # regex below would otherwise find port 8377, miss it in source_for_port()

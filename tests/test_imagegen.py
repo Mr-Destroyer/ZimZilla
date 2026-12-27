@@ -35,7 +35,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from zimzilla import imagegen as IG  # noqa: E402
-from zimzilla import logfare as LF  # noqa: E402
 from zimzilla import tools  # noqa: E402
 from zimzilla.agent import Agent  # noqa: E402
 from zimzilla.config import Config  # noqa: E402
@@ -68,7 +67,7 @@ def _json(payload: dict) -> _Resp:
 
 
 def _cfg(tmp: Path, **kw) -> Config:
-    kw.setdefault("base_url", "https://logfare.ai/v1")
+    kw.setdefault("base_url", "https://images.example/v1")
     kw.setdefault("auth_token", TOKEN)
     return Config.from_env(workdir=tmp, **kw)
 
@@ -133,36 +132,42 @@ def test_parse() -> None:
 # ---------------------------------------------------------------------------
 
 def test_credentials(tmp: Path) -> None:
+    """The image route is the session's own route, with the session's own key.
+
+    There is no separate image provider any more: Logfare was the one upstream
+    that served ``images/generations`` and it is retired, so a session pointed
+    at an endpoint that serves images uses that endpoint. A session with no key
+    has no image route, and the tool is withheld rather than offered and then
+    failing.
+    """
     cfg = _cfg(tmp)
     creds = IG.credentials(cfg)
-    check("creds: a Logfare session uses the session key",
-          creds is not None and creds[0] == "https://logfare.ai/v1"
+    check("creds: the session's own route and key are used",
+          creds is not None and creds[0] == "https://images.example/v1"
           and creds[1] == TOKEN, str(creds and creds[:2]))
 
     # The origin without /v1 composes to the same endpoint.
-    cfg2 = _cfg(tmp, base_url="https://logfare.ai")
+    cfg2 = _cfg(tmp, base_url="https://images.example")
     creds2 = IG.credentials(cfg2)
     check("creds: an origin gets /v1 exactly once",
-          creds2 is not None and creds2[0] == "https://logfare.ai/v1",
+          creds2 is not None and creds2[0] == "https://images.example/v1",
           str(creds2 and creds2[0]))
 
-    # A session on another upstream falls back to the stored Logfare key.
-    with mock.patch.object(LF, "load_credentials",
-                           return_value=(TOKEN, "m", "/tmp/logfare/source")):
-        cfg3 = _cfg(tmp, base_url="https://integrate.api.nvidia.com/v1",
-                    auth_token=None, api_key="nvapi-x")
-        creds3 = IG.credentials(cfg3)
-    check("creds: another upstream falls back to Logfare",
-          creds3 is not None and creds3[0] == LF.DIRECT_BASE_URL
-          and creds3[1] == TOKEN, str(creds3))
+    # A session with no key has no image route — there is nothing to fall back
+    # to, and inventing one would send the prompt to a host nobody chose.
+    cfg3 = _cfg(tmp, base_url="https://integrate.api.nvidia.com/v1",
+                auth_token=None, api_key=None)
+    check("creds: no session key means no image route",
+          IG.credentials(cfg3) is None and not IG.available(cfg3))
+    check("creds: the tool is withheld without a key",
+          "generate_image" not in [t["name"] for t in Agent(cfg3).tool_schemas()])
 
-    with mock.patch.object(LF, "load_credentials", return_value=None):
-        cfg4 = _cfg(tmp, base_url="https://integrate.api.nvidia.com/v1",
-                    auth_token=None, api_key="nvapi-x")
-        check("creds: no Logfare key means no image route",
-              IG.credentials(cfg4) is None and not IG.available(cfg4))
-        check("creds: the tool is withheld without a key",
-              "generate_image" not in [t["name"] for t in Agent(cfg4).tool_schemas()])
+    # An api_key alone is enough: some routes carry one and not the other.
+    cfg4 = _cfg(tmp, base_url="https://integrate.api.nvidia.com/v1",
+                auth_token=None, api_key="nvapi-x")
+    creds4 = IG.credentials(cfg4)
+    check("creds: an api_key alone is a credential",
+          creds4 is not None and creds4[1] == "nvapi-x", str(creds4))
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +181,7 @@ def test_generate_b64(tmp: Path) -> None:
         image = IG.generate("A green cat", cfg=cfg)
 
     check("generate: the request goes to /v1/images/generations",
-          calls and calls[0][0] == "https://logfare.ai/v1/images/generations",
+          calls and calls[0][0] == "https://images.example/v1/images/generations",
           str(calls[:1]))
     body = json.loads(calls[0][2])
     check("generate: the prompt and size are in the body",
@@ -214,7 +219,7 @@ def test_generate_url(tmp: Path) -> None:
     cfg = _cfg(tmp)
     opener, calls = _stub_generation(
         {"model": "flux-2-dev",
-         "data": [{"url": "https://logfare.ai/files/x.jpg"}]},
+         "data": [{"url": "https://images.example/files/x.jpg"}]},
         url_body=JPEG,
     )
     with mock.patch("urllib.request.urlopen", opener):
@@ -326,7 +331,7 @@ def test_errors(tmp: Path) -> None:
         except IG.ImageGenError as e:
             auth = str(e)
     check("errors: a 401 says the key was rejected",
-          "401" in auth and "logfare-api-setup" in auth, auth)
+          "401" in auth and "/zim-source" in auth, auth)
     check("errors: the upstream message is carried", "bad key" in auth, auth)
     check("errors: the key is never echoed", TOKEN not in auth, auth)
 
@@ -346,46 +351,19 @@ def test_errors(tmp: Path) -> None:
 # 4 — the image catalog
 # ---------------------------------------------------------------------------
 
-CATALOG = {
-    "data": [
-        {"model_id": "flux-1-schnell", "status": "operational",
-         "uptime_percent": 99.0, "endpoints": ["images/generations"]},
-        {"model_id": "flux-2-dev", "status": "operational",
-         "uptime_percent": 98.0,
-         "endpoints": ["images/generations", "images/edits"]},
-        {"model_id": "deepseek-v4.1-flash", "status": "operational",
-         "uptime_percent": 93.0, "endpoints": ["chat/completions"]},
-        {"model_id": "whisper-large-v3-turbo", "status": "operational",
-         "endpoints": ["audio/transcriptions"]},
-    ]
-}
-
-
 def test_catalog() -> None:
-    LF.clear_cache()
+    """There is no image catalog to read any more.
 
-    def _open(req, timeout=None):
-        return _json(CATALOG)
-
-    with mock.patch("urllib.request.urlopen", _open):
-        models, err = LF.fetch_image_models(use_cache=False)
-    check("catalog: only images/generations entries are offered",
-          err == "" and [m.id for m in models or []] == ["flux-1-schnell", "flux-2-dev"],
-          str([m.id for m in models or []]))
-    check("catalog: the chat catalog is unaffected",
-          [m.id for m in LF._parse_models(CATALOG)]
-          == ["deepseek-v4.1-flash"], str([m.id for m in LF._parse_models(CATALOG)]))
-
-    # The two caches are separate: an image fetch must not answer /model.
-    LF.clear_cache()
-    with mock.patch("urllib.request.urlopen", _open):
-        LF.fetch_image_models()
-    check("catalog: an image fetch does not fill the chat cache",
-          LF.cached_ids() is None, str(LF.cached_ids()))
-    check("catalog: the image fetch fills its own cache", bool(LF._IMAGE_CACHE))
-    LF.clear_cache()
-    check("catalog: clear_cache drops the image cache too",
-          LF._IMAGE_CACHE == [], str(LF._IMAGE_CACHE))
+    Logfare's status API named which of its models served
+    ``images/generations``; with it retired there is no single upstream to ask.
+    ``list_models`` says so rather than returning an empty list, which would
+    read as "this route serves no image models" — a different and untrue claim.
+    """
+    models, err = IG.list_models()
+    check("catalog: there is no catalog, and it says why",
+          models is None and err, f"{models!r} / {err!r}")
+    check("catalog: the reason names the command that fixes it",
+          "/zim-source" in err, err)
 
 
 # ---------------------------------------------------------------------------
