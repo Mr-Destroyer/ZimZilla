@@ -875,6 +875,12 @@ class Agent:
         #: The operator's remembered preferences, folded into the system prompt.
         #: The UI refreshes it after learning something new; empty means none.
         self.memory_note: str = ""
+        #: The installed skills, as a menu — the discovery half of progressive
+        #: disclosure. The UI refreshes it when /skills changes something, and
+        #: it carries only names and descriptions; a skill's instructions
+        #: arrive through the skill_load tool. Empty means no skills, which
+        #: also withholds that tool (see ``tool_schemas``).
+        self.skills_note: str = ""
         #: Facts buffered by ``notice``, folded into the next turn's user text.
         #: Not appended to ``messages`` directly — see ``notice``.
         self._notices: list[str] = []
@@ -1089,6 +1095,13 @@ class Agent:
         # fail, so they are not advertised.
         if getattr(self.cfg, "_suite", None) is None:
             deny = deny | tools_mod.SUITE_TOOLS
+        # The skill tools need a skill to act on. With none installed,
+        # skill_load could only answer "nothing to load" — the same reasoning
+        # that withholds the LDXHub job tools without a key.
+        from . import skills as skills_mod
+        if not skills_mod.has_skills(Path(self.cfg.workdir),
+                                     Path(self.cfg.state_dir)):
+            deny = deny | tools_mod.SKILL_TOOLS
         schemas = tools_mod.TOOL_SCHEMAS + tools_mod.PEER_SCHEMAS
         # MCP tools are discovered at runtime, so they are appended rather than
         # listed. Withheld entirely when no server is connected: an advertised
@@ -1151,6 +1164,15 @@ class Agent:
                 return ("the image generator needs a key for an image-capable "
                         "route — set one with /openai-endpoint <base-url> "
                         "<model-name> <api-key>")
+        if name in tools_mod.SKILL_TOOLS:
+            from . import skills as skills_mod
+            if not skills_mod.has_skills(Path(self.cfg.workdir),
+                                         Path(self.cfg.state_dir)):
+                return ("no skills are installed — a skill is a folder with a "
+                        "SKILL.md in it, under <project>/.zimzilla/skills/ or "
+                        "~/.zimzilla/skills/ (the .claude and .opencode "
+                        "directories work too); the operator runs /skills to "
+                        "see the search path")
         return None
 
     # ---- history ----------------------------------------------------------
@@ -1161,7 +1183,15 @@ class Agent:
     def system_prompt(self) -> str:
         note = getattr(self, "memory_note", "")
         memory = ("\n\n---\n\n" + note) if note else ""
-        return self._base_system_prompt() + self._summary_note() + memory
+        # The installed skills, as a menu. Appended like the memory note and
+        # deliberately after it: what the operator told the agent about
+        # themselves colours *how* a skill is applied, but the skill's own
+        # instructions are what a task is done with. A pinned skill's body
+        # rides in the same note — see skills.pinned_note.
+        skills = getattr(self, "skills_note", "")
+        skill_block = ("\n\n---\n\n" + skills) if skills else ""
+        return (self._base_system_prompt() + self._summary_note()
+                + memory + skill_block)
 
     def _summary_note(self) -> str:
         """The compacted-history recap, as a tail on the system prompt.

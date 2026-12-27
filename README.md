@@ -2299,6 +2299,7 @@ startup and then ignored. Rename it to `allow.yaml` or `out-of-scope.yaml`.
 | `/cost` | session token + cost breakdown |
 | `/usage [reset]` | all-time models, sources, tokens, cost and a 14-day graph |
 | `/memory [add\|forget\|clear]` | inspect or edit what ZimZilla remembers about you |
+| `/skills [on\|off\|inspect\|reload\|clear]` | installed skills — pin one, disable one, read one |
 | `/scope` | scope status and entries |
 | `/theme <name\|colour>` | switch palette — `green`, `amber`, `cyan`, `system` (adopts the terminal's own colours), or **any colour**: `purple`, `red`, `#a020f0`, `rgb(160,32,240)`. A colour is derived into a whole palette — primary, accent, dim — so the UI reads as one system rather than a recoloured primary on green chrome |
 | `/rain` | toggle the matrix rain |
@@ -2693,6 +2694,121 @@ unprompted. They survive restarts and are visible/editable:
 
 There is no model call and no vector database: a preference is a sentence, so
 it is stored as one. Credentials are redacted before storage.
+
+## Skills
+
+A skill is a folder with a `SKILL.md` in it — YAML frontmatter (`name` and
+`description` at minimum) followed by the instructions. That is the open
+[Agent Skills](https://agentskills.io/specification) format, so **a skill
+written for Claude Code or opencode is a skill ZimZilla can use, unmodified**:
+the harness reads the same directories those tools do.
+
+```text
+the-project/.zimzilla/skills/release-check/
+├── SKILL.md          # required: metadata + instructions
+├── scripts/          # optional: executable code
+├── references/       # optional: docs to read on demand
+└── assets/           # optional: templates, resources
+```
+
+```markdown
+---
+name: release-check
+description: Verify a release before tagging. Use when asked to cut a release.
+---
+
+## Workflow
+
+1. Run `scripts/preflight.sh`.
+2. Check the version in `pyproject.toml` against the last tag.
+```
+
+### Progressive disclosure
+
+The point of the format is that instructions load **on demand**, not up front:
+a hundred skills cost a hundred lines of prompt, not a hundred documents.
+
+```diagram
+  ┌── DISCOVERY ─────────────────────────────────────────────────────────┐
+  │  at launch: every skill's name + description only                    │
+  │  → one line each in the system prompt                                │
+  └──────────────────────────────────────────────────────────────────────┘
+                                  │  the model decides a skill matches
+                                  ▼
+  ┌── ACTIVATION ────────────────────────────────────────────────────────┐
+  │  the model calls  skill_load  with the name                          │
+  │  → the full SKILL.md body comes back as the tool's result            │
+  └──────────────────────────────────────────────────────────────────────┘
+                                  │  follows the instructions
+                                  ▼
+  ┌── EXECUTION ─────────────────────────────────────────────────────────┐
+  │  reads  scripts/ · references/ · assets/  with the ordinary file      │
+  │  tools; relative paths resolve against the skill's own folder         │
+  └──────────────────────────────────────────────────────────────────────┘
+```
+
+`skill_load` is withheld from the tool list when no skill is installed — an
+advertised tool that can only fail wastes a turn on every attempt. `skill_list`
+returns the same menu at call time, so a skill added mid-session is visible on
+the next call rather than the next launch.
+
+### Where skills are found
+
+Project before global — the nearer file wins a name collision, the same rule
+every other section of this harness follows.
+
+| Scope | Directory |
+|---|---|
+| project | `.zimzilla/skills` |
+| project | `.opencode/skills` |
+| project | `.claude/skills` |
+| project | `.agents/skills` |
+| global | `~/.zimzilla/skills` |
+| global | `~/.config/opencode/skills` |
+| global | `~/.claude/skills` |
+| global | `~/.agents/skills` |
+
+Both shapes either tool writes are read: `<name>.md` at the root of a skills
+directory, and `<name>/SKILL.md` in a folder. A folder holding a `SKILL.md` is
+one skill and is not searched inside it — so a skill's own `references/` can
+never be mistaken for more skills.
+
+### `/skills`
+
+```text
+/skills                  what is installed, pinned, and where it looks
+/skills inspect <name>   the frontmatter and body, without loading it
+/skills on <name>        pin it — instructions load on every turn
+/skills off <name>       unpin and disable it
+/skills reload           re-read the search path from disk
+/skills forget <name>    drop a pin that no longer exists
+/skills clear            reset — nothing pinned, nothing disabled
+```
+
+The difference between the two halves:
+
+- **Available** — the model sees the name and description and decides when to
+  load it. This is the default for every skill found.
+- **Pinned** (`/skills on`) — the operator has already made the discovery
+  decision, so the instructions go into the system prompt for every turn and
+  the model does not have to ask. Use it for a skill you want applied without
+  being requested.
+- **Disabled** (`/skills off`) — the model is not offered it and `skill_load`
+  refuses it by name, saying the operator turned it off. Use it for a skill
+  you keep installed for other projects.
+
+The selection lives in `~/.zimzilla/skills.json` (mode 600), so a pin survives
+a restart — the way `/effort` and `/theme` do. A skill that was pinned and has
+since been deleted from disk is reported as missing by `/skills` rather than
+silently dropped.
+
+> [!NOTE]
+> A skill is **instructions, not permissions**. Loading one never widens what
+> the agent may do: the mode's tool policy and the scope guard still bound
+> every call its instructions lead to. `allowed-tools` in the frontmatter is
+> shown to the model as a hint and reported by `/skills`, but it is not a
+> grant — a skill that names `bash` in a mode that denies `bash` is a skill
+> whose instructions the model cannot carry out.
 
 ## Usage
 
@@ -3919,6 +4035,8 @@ zimzilla/                     the package
                               model both drive, through the same journal
   voice.py                    launch greeting and idle recap (Edge TTS / mpv)
   memory.py                   local operator facts — name, likes, preferences
+  skills.py                   installed skills — SKILL.md discovery, the pinned
+                              selection, and the prompt note
   usage.py                    persistent per-turn usage ledger
   discord_rpc.py              Discord Rich Presence (local IPC, app id required)
   scope.py                    allow.yaml / out-of-scope.yaml
@@ -4003,6 +4121,7 @@ python tests/test_rce_pane.py      # the shared RCE pane — journal, pane, shar
 python tests/test_connect.py       # /connect — bridge generation, MCP handshake, Kdenlive render
 python tests/test_voice.py         # launch greeting, idle recap, redaction, wiring
 python tests/test_memory_usage.py  # operator memory + persistent /usage ledger
+python tests/test_skills.py        # /skills — SKILL.md discovery, selection, skill_load
 python tests/test_focus_mode.py    # header ⛶ toggle — hide/restore rails, reflow
 python tests/test_rails_layout.py  # the stacked left rails — geometry, drag, narrow/focus
 python tests/test_zimsuite.py      # proxy history, repeater tool, workbench screen

@@ -70,6 +70,7 @@ from .. import payload as payload_mod
 from .. import respan as rp_mod
 from .. import reverse as reverse_mod
 from .. import session as session_mod
+from .. import skills as skills_mod
 from .. import shodan as shodan_mod
 from .. import sources as sources_mod
 from .. import team as team_mod
@@ -906,6 +907,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/cost", "session token and cost breakdown"),
         ("/usage [reset]", "all-time usage — models, sources, tokens, daily graph"),
         ("/memory [add|forget|clear]", "what ZimZilla remembers about you"),
+        ("/skills [on|off|inspect|reload]", "installed skills — pin one, disable one, read one"),
         ("/todos", "the model's todo list — what it is working on and what is done"),
         ("/rce [sessions]", "the shared remote shell — toggle the pane, or list sessions"),
         ("/update", "check the upstream and fast-forward onto new commits"),
@@ -1384,6 +1386,14 @@ class ZimZillaApp(App):
         self.memory = memory_mod.Memory(self.cfg.state_dir / "memory.json")
         self.agent.memory_note = self.memory.prompt_note()
         self.usage = usage_mod.UsageStats(self.cfg.state_dir / "usage.json")
+        # Skills: what is installed and what the operator has pinned. The
+        # discovery menu is folded into the system prompt at launch so the
+        # model knows what it may ask for; a skill's instructions arrive later,
+        # through the skill_load tool. `self._skills` caches the scan and
+        # `_skills_note()` is the single place that refreshes the agent.
+        self.skills = skills_mod.Selection(state_dir=self.cfg.state_dir)
+        self._skills: list = []
+        self._skills_note()
         self._voice_facts: dict = {"tools": [], "files": [], "errors": 0}
         self._voice_error = ""
         # While a modal (permission gate) is up, the prompt must be disabled so
@@ -3243,6 +3253,10 @@ class ZimZillaApp(App):
         "discord-rpc",
         # Memory/usage are local reads (or a local reset), not model turns.
         "memory", "usage",
+        # Skills: a scan of the search path, a mode-600 write, and a rebuilt
+        # string on the agent. No turn is started — and pinning a skill mid-run
+        # is exactly when it is wanted, so the next round obeys it.
+        "skills",
         # Same reasoning as /rain: a display toggle reads and writes only
         # harness state, starts no turn, and is most wanted while a turn is
         # running — which is exactly when the reasoning is on screen.
@@ -3280,6 +3294,7 @@ class ZimZillaApp(App):
             "cost": self._cmd_cost,
             "usage": lambda a: self._cmd_usage(a),
             "memory": lambda a: self._cmd_memory(a),
+            "skills": lambda a: self._cmd_skills(a),
             "scope": self._cmd_scope,
             "rain": self._cmd_rain,
             "think": self._cmd_think,
@@ -4742,6 +4757,163 @@ class ZimZillaApp(App):
                      style=p.dim)
         t.append("\n  /usage reset clears the ledger\n", style=p.dim)
         self.query_one(ChatPane).write_block(t)
+
+    # ---- skills ------------------------------------------------------------
+    def _skills_note(self) -> None:
+        """Rescan the search path and refresh the agent's skill context.
+
+        The one place the agent's view of skills is built, so the launch, a
+        ``/skills`` change and a busy turn all show the model the same thing.
+        Discovery is a handful of ``stat`` calls; it is redone rather than
+        cached across a turn because a skill dropped into
+        ``.claude/skills`` while a session is open should be usable on the
+        next one.
+        """
+        try:
+            self._skills = skills_mod.discover(self.cfg.workdir,
+                                               self.cfg.state_dir)
+        except Exception:  # noqa: BLE001 - a broken skills dir must not stop the app
+            self._skills = []
+        self.agent.skills_note = skills_mod.note_for(
+            self._skills, self.skills,
+            tool_available=skills_mod.has_skills(self.cfg.workdir,
+                                                 self.cfg.state_dir),
+        )
+
+    def _cmd_skills(self, args=None) -> None:
+        """/skills [on|off|inspect|reload|forget|clear] — installed skills.
+
+        This is the operator's side of progressive disclosure. The model gets
+        the menu and asks for a skill's instructions when a task matches;
+        this command is how the operator sees what exists, pins a skill so its
+        instructions load without being asked for, and disables one they would
+        rather the agent never used.
+
+        Safe mid-turn: it reads and writes local state, rebuilds a string on
+        the agent, and starts no turn of its own — the same posture as /memory
+        and /effort. A change takes effect on the next request built, which is
+        the next round of a running turn.
+        """
+        args = list(args or [])
+        sub = str(args[0]).strip().lower() if args else ""
+        rest = [str(a) for a in args[1:]]
+        name = " ".join(rest).strip()
+
+        def announce() -> None:
+            """Refresh the prompt after a change and say so, without a turn."""
+            self._skills_note()
+            count = len(self.skills.enabled)
+            self._sys_line(
+                f"skills updated — {count} pinned, {len(self._skills)} installed",
+                ok=True)
+
+        if not sub:
+            self.query_one(ChatPane).write_block(
+                skills_mod.render(self._skills, self.skills,
+                                  workdir=self.cfg.workdir,
+                                  state_dir=self.cfg.state_dir))
+            if self.skills.load_error:
+                self._sys_line(self.skills.load_error, warn=True)
+            return
+
+        if sub in ("reload", "refresh", "rescan"):
+            self._skills_note()
+            self._sys_line(
+                f"rescanned — {len(self._skills)} skill(s) installed", ok=True)
+            return
+
+        if sub in ("clear", "reset"):
+            self.skills.clear()
+            self._skills_note()
+            self._sys_line("skills reset — nothing pinned, nothing disabled",
+                           ok=True)
+            return
+
+        if sub in ("on", "enable", "pin", "use"):
+            if not name:
+                self._sys_line("usage: /skills on <name>", warn=True)
+                return
+            self._skills_note()   # act against what is actually on disk now
+            skill = skills_mod.find(self._skills, name)
+            if skill is None:
+                matches = skills_mod.ambiguous(self._skills, name)
+                if len(matches) > 1:
+                    listed = ", ".join(s.name for s in matches[:12])
+                    self._sys_line(
+                        f"ambiguous: {name} matches {listed}", warn=True)
+                else:
+                    self._sys_line(f"no skill named {name} — /skills lists them",
+                                   warn=True)
+                return
+            changed, key = self.skills.enable(skill.name)
+            announce()
+            if changed:
+                self._sys_line(
+                    f"pinned {key} — its instructions are in every turn "
+                    "from now on", ok=True)
+            return
+
+        if sub in ("off", "disable", "unpin"):
+            if not name:
+                self._sys_line("usage: /skills off <name>", warn=True)
+                return
+            self._skills_note()
+            skill = skills_mod.find(self._skills, name)
+            key = skill.name if skill is not None else skills_mod.slug(name)
+            if not key:
+                self._sys_line(f"no skill named {name}", warn=True)
+                return
+            changed, key = self.skills.disable(key)
+            announce()
+            if changed:
+                what = "unpinned and disabled" if skill is not None else "disabled"
+                self._sys_line(
+                    f"{what} {key} — the model will not load it", ok=True)
+            else:
+                self._sys_line(f"{key} was already off")
+            return
+
+        if sub in ("forget", "drop", "remove"):
+            if not name:
+                self._sys_line("usage: /skills forget <name>", warn=True)
+                return
+            changed, key = self.skills.forget(name)
+            announce()
+            self._sys_line(f"forgot {key}" if changed else f"no pin for {name}",
+                           ok=changed, warn=not changed)
+            return
+
+        if sub in ("inspect", "show", "cat", "info"):
+            if not name:
+                self._sys_line("usage: /skills inspect <name>", warn=True)
+                return
+            skill = skills_mod.find(self._skills, name)
+            if skill is None:
+                matches = skills_mod.ambiguous(self._skills, name)
+                if len(matches) > 1:
+                    self._sys_line(
+                        "ambiguous: " + ", ".join(s.name for s in matches[:12]),
+                        warn=True)
+                else:
+                    self._sys_line(f"no skill named {name} — /skills lists them",
+                                   warn=True)
+                return
+            self.query_one(ChatPane).write_block(
+                skills_mod.render_one(skill, self.skills.is_enabled(skill.name),
+                                      self.skills.is_disabled(skill.name)))
+            return
+
+        # Anything else is a name — `/skills pdf-processing` inspects it, which
+        # is the guess an operator typing a skill name is actually making.
+        skill = skills_mod.find(self._skills, " ".join([sub] + rest))
+        if skill is not None:
+            self.query_one(ChatPane).write_block(
+                skills_mod.render_one(skill, self.skills.is_enabled(skill.name),
+                                      self.skills.is_disabled(skill.name)))
+            return
+        self._sys_line(
+            f"unknown /skills argument: {sub} — "
+            "on | off | inspect | reload | forget | clear", warn=True)
 
     def _cmd_memory(self, args=None) -> None:
         """/memory [add|forget|clear] — inspect or edit what ZimZilla remembers."""
@@ -12554,6 +12726,7 @@ class ZimZillaApp(App):
             ("/voice", "spoken launch greeting and turn recaps", "voice"),
             ("/discord-rpc", "show ZimZilla on your Discord profile", "discord-rpc"),
             ("/effort", "raise or lower how hard the model thinks", "effort"),
+            ("/skills", "installed skills — pin, disable, inspect", "skills"),
             ("/theme", "switch palette", "theme"),
             ("/zim-source", "upstream sources and status", "zim-source"),
             ("/zim-tokenharbour", "switch upstream to TokenHarbour", "zim-tokenharbour"),

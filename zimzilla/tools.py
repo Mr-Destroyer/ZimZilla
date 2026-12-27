@@ -934,6 +934,39 @@ TOOL_SCHEMAS: list[dict] = [
             "required": ["id", "note"],
         },
     },
+    {
+        "name": "skill_load",
+        "description": (
+            "Load a skill's instructions into this conversation. The system "
+            "prompt lists the skills installed — each line is a name and what "
+            "it does. When a task matches one, call this with that name and "
+            "follow the instructions it returns; do not guess at what a skill "
+            "contains. Loading one more than once is harmless but pointless: "
+            "the instructions stay for the rest of the conversation."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": (
+                        "The skill's name, exactly as listed in the system "
+                        "prompt. A unique prefix also works."
+                    ),
+                },
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "skill_list",
+        "description": (
+            "List the skills installed, with what each does. The system prompt "
+            "already carries this list; call this to re-check mid-turn, or "
+            "after the operator has changed something."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
 ]
 
 #: Pane messaging. Advertised only to a pane-session agent (``Agent.can_peer``),
@@ -1025,6 +1058,12 @@ LDXHUB_TOOLS = {
 #: ``imagegen.available()`` — a tool the model can see but never call wastes a
 #: turn on every attempt, the same reason the LDXHub job tools are withheld.
 IMAGEGEN_TOOLS = {"generate_image"}
+
+#: The skill tools. Withheld when no skill is installed: an advertised
+#: ``skill_load`` in a session with an empty skills directory can only fail,
+#: and a tool that can only fail wastes a turn on every attempt — the same
+#: rule the LDXHub job tools follow.
+SKILL_TOOLS = {"skill_load", "skill_list"}
 
 #: ``ldxhub_list`` is deliberately *not* in the gated set. The catalogs are
 #: public and unauthenticated, so listing them works before a key exists —
@@ -1191,6 +1230,7 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
                  "status": "status", "id": "id"},
     "todo_recall": {"id": "id", "all": "all"},
     "todo_note": {"id": "id", "note": "note"},
+    "skill_load": {"skill": "name", "skill_name": "name"},
 }
 
 #: ``input_schema`` per tool, for the type coercion in :func:`coerce_args`.
@@ -2890,6 +2930,105 @@ def _tool_todo_note(args: dict, cfg) -> ToolResult:
     )
 
 
+# ---- skills ----------------------------------------------------------------
+
+def _skill_scan(cfg):
+    """The skills on disk and the operator's selection, read fresh.
+
+    Read at call time rather than cached on the agent: a skill added to
+    ``.claude/skills`` mid-session is usable on the next call, and a pin set
+    with ``/skills on`` takes effect immediately. The scan is a handful of
+    ``stat`` calls — cheap enough that freshness is worth more than a cache.
+    """
+    from . import skills as skills_mod
+
+    workdir = Path(getattr(cfg, "workdir", ".") or ".")
+    state_dir = Path(getattr(cfg, "state_dir", "") or
+                     (Path.home() / ".zimzilla"))
+    skills = skills_mod.discover(workdir, state_dir)
+    selection = skills_mod.Selection(state_dir=state_dir)
+    return skills_mod, skills, selection
+
+
+def _tool_skill_load(args: dict, cfg) -> ToolResult:
+    """Load a skill's instructions: the activation half of progressive disclosure.
+
+    The name comes from the menu in the system prompt. A miss is answered with
+    the list of names that *do* exist rather than a bare "not found" — the
+    usual cause is a model inventing a skill from its description, and showing
+    it the real menu is what stops the next attempt being another guess.
+    """
+    skills_mod, skills, selection = _skill_scan(cfg)
+    name = _text(args.get("name", "")).strip()
+    if not name:
+        return ToolResult("skill_load: 'name' is required", is_error=True)
+    if not skills:
+        return ToolResult(
+            "skill_load: no skills are installed — nothing to load. "
+            "Continue without one.", is_error=True)
+
+    skill = skills_mod.find(skills, name)
+    if skill is None:
+        matches = skills_mod.ambiguous(skills, name)
+        if len(matches) > 1:
+            listed = ", ".join(s.name for s in matches[:12])
+            return ToolResult(
+                f"skill_load: {name!r} matches {len(matches)} skills: {listed} — "
+                "say which one", is_error=True)
+        listed = ", ".join(s.name for s in skills[:24]) or "(none)"
+        return ToolResult(
+            f"skill_load: no skill named {name!r}. Available: {listed}",
+            is_error=True)
+
+    if selection.is_disabled(skill.name):
+        return ToolResult(
+            f"skill_load: the operator has disabled {skill.name!r} — "
+            "do not use it; continue without it", is_error=True)
+
+    text = skills_mod.load_result(skill)
+    # The load is recorded so /skills can show what is actually in use, and so
+    # a frequently-needed skill sorts up. Not fatal if the state directory is
+    # read-only — the instructions still load.
+    try:
+        selection.note_load(skill.name)
+    except OSError:
+        pass
+    return ToolResult(
+        text,
+        meta={"skill": skill.name, "skill_path": str(skill.path or ""),
+              "skill_root": str(skill.root or "")},
+    )
+
+
+def _tool_skill_list(args: dict, cfg) -> ToolResult:
+    """The installed skills, as the model reads them back.
+
+    The same menu the system prompt carries, but read at call time — so a
+    skill the operator added, pinned, or disabled since the session started is
+    reflected on the next call rather than on the next launch.
+    """
+    skills_mod, skills, selection = _skill_scan(cfg)
+    if not skills:
+        return ToolResult(
+            "no skills installed. A skill is a folder with a SKILL.md in it; "
+            "they live in <project>/.zimzilla/skills/ or ~/.zimzilla/skills/ "
+            "(and the .claude/.opencode/.agents equivalents).")
+    lines = [f"{len(skills)} skill(s) installed:"]
+    for skill in selection.order(skills):
+        if selection.is_disabled(skill.name):
+            state = " [disabled by the operator]"
+        elif selection.is_enabled(skill.name):
+            state = " [pinned — already in your instructions]"
+        elif skill.hidden:
+            state = " [hidden from this list]"
+        else:
+            state = ""
+        lines.append(f"  {skill.name}{state} — "
+                     f"{skill.description or '(no description)'}")
+    return ToolResult("\n".join(lines),
+                      meta={"skills": [s.name for s in skills]})
+
+
 # ---- shared remote-command pane -------------------------------------------
 
 def _tool_rce_connect(args: dict, cfg) -> ToolResult:
@@ -3029,6 +3168,8 @@ _DISPATCH = {
     "todo_set": _tool_todo_set,
     "todo_recall": _tool_todo_recall,
     "todo_note": _tool_todo_note,
+    "skill_load": _tool_skill_load,
+    "skill_list": _tool_skill_list,
     "rce_connect": _tool_rce_connect,
     "rce_listen": _tool_rce_listen,
     "rce_exec": _tool_rce_exec,
@@ -3071,6 +3212,10 @@ def summarise_call(name: str, args: dict, cfg, max_len: int = 70) -> str:
     if name == "generate_image":
         prompt = str(args.get("prompt", ""))
         label = "image: " + prompt
+        return label if len(label) <= max_len else label[: max_len - 1] + "…"
+    if name in ("skill_load", "skill_list"):
+        what = str(args.get("name", "") or "")
+        label = "skill " + what if what else "skills"
         return label if len(label) <= max_len else label[: max_len - 1] + "…"
     if name == "report_finding":
         sev = str(args.get("severity", "info")).upper()

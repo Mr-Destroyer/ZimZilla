@@ -35,6 +35,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/cost", "session token and cost breakdown"),
     ("/usage", "all-time usage — models, sources, tokens, daily graph"),
     ("/memory", "what ZimZilla remembers about you"),
+    ("/skills", "installed skills — pin, disable, inspect"),
     ("/todos", "the model's todo list — what it is working on and what is done"),
     ("/update", "check the upstream and fast-forward onto new commits"),
     ("/scope", "show scope guard status"),
@@ -424,6 +425,8 @@ class CompletionPopup(VerticalScroll):
                     "theme": theme_choices(),
                     "osint": OSINT_KIND_ORDER,
                     "phish": ["stop", "status"],
+                    "skills": ["on", "off", "inspect", "reload", "forget",
+                               "clear"],
                     # Only `tools` — the rest of `/ad`'s arguments are flags,
                     # and the target is a domain the operator has to type
                     # anyway. Offering the flags here would put a `--ack` in
