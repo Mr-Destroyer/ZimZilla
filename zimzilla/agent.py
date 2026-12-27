@@ -63,14 +63,13 @@ ToolHook = Callable[[str, dict], AsyncContextManager[None]]
 MAX_OUTPUT_CEILING = 131072
 
 #: Words in a 429 body that mean "this is a window, not a burst".
-#: A burst limit clears in seconds and backing off is the right answer; a
-#: window does not, and retrying into it spends the window being waited for.
+#: Used to choose the wording of the final error: a window names the allowance
+#: and the way out, while a burst points at another free model. Both are
+#: retried by ``_stream_once`` now — the retries run first and this wording
+#: only appears once they are spent.
 #: Measured on TokenHarbour's free tier, which answers both — "Per-minute rate
 #: limit reached" and "Hourly rate limit reached" — and whose allowance is a
 #: rolling 7 days (``x-th-free-used-pct: 71``, resetting ``x-th-free-resets``).
-#: Five exponential retries against the hourly one cost ~30s of wall clock and
-#: returned the same 429, which is why the operator saw a retry storm and then
-#: an interrupt rather than the reason.
 _WINDOW_WORDS = (
     "per-minute", "per minute", "hourly", "per hour", "daily", "per day",
     "weekly", "per week", "allowance", "quota", "come back",
@@ -145,6 +144,33 @@ def _rate_limit_detail(e: Exception) -> str:
     if retry_after and not resets:
         bits.append(f"retry after {retry_after}s")
     return ", ".join(bits)
+
+
+#: Ceiling for a single retry sleep, in seconds. Keeps a provider that asks for
+#: a 3600s Retry-After from stalling the turn for an hour across five retries.
+RETRY_DELAY_CEILING = 30.0
+
+
+def _retry_delay(e: Exception, attempt: int) -> float:
+    """Seconds to wait before retry number *attempt* (1-based).
+
+    Exponential backoff with jitter, raised to whatever the provider's
+    ``Retry-After`` header asks for when that is longer, and capped so a long
+    window header cannot park the turn on a sleep. A bad or missing header
+    falls back to the backoff alone.
+    """
+    delay = min(2 ** attempt + random.uniform(0, 1.5), RETRY_DELAY_CEILING)
+    resp = getattr(e, "response", None)
+    headers = getattr(resp, "headers", None)
+    raw = headers.get("retry-after") if hasattr(headers, "get") else None
+    if raw:
+        try:
+            asked = float(raw)
+        except (TypeError, ValueError):
+            asked = 0.0
+        if asked > 0:
+            delay = min(max(delay, asked), RETRY_DELAY_CEILING)
+    return delay
 
 
 def _has_visible_content(content) -> bool:
@@ -2181,24 +2207,26 @@ class Agent:
                 anthropic.InternalServerError,
                 anthropic.APITimeoutError,
             ) as e:
-                # A 429 that names a window is not retried. Backing off into a
-                # per-hour or per-week limit burns the very window it is waiting
-                # for and reports nothing useful at the end of it; the honest
-                # move is to surface it now with the provider's own numbers.
-                # A burst 429 still retries — that one does clear in seconds.
-                if isinstance(e, anthropic.RateLimitError) and _rate_limit_is_a_window(e):
-                    raise
+                # Every 429 is retried, window or burst. A window 429 used to
+                # surface on the first hit, but a rate limit that clears on its
+                # own a few seconds later (or on the next allowance tick) should
+                # not end the turn — keep trying up to max_attempts and only
+                # report the limit once the retries are spent. When the provider
+                # names a short Retry-After, wait at least that long instead of
+                # poking the window early.
                 attempt += 1
                 if attempt >= max_attempts:
                     raise
-                delay = min(2 ** attempt + random.uniform(0, 1.5), 30)
+                delay = _retry_delay(e, attempt)
+                reason = (f"rate limited (429)" if isinstance(e, anthropic.RateLimitError)
+                          else type(e).__name__)
                 yield (
                     {
                         "type": "retry",
                         "attempt": attempt,
                         "max": max_attempts,
                         "delay": delay,
-                        "reason": type(e).__name__,
+                        "reason": reason,
                     },
                     None,
                 )
@@ -2209,7 +2237,7 @@ class Agent:
                     attempt += 1
                     if attempt >= max_attempts:
                         raise
-                    delay = min(2 ** attempt + random.uniform(0, 1.5), 30)
+                    delay = _retry_delay(e, attempt)
                     yield (
                         {
                             "type": "retry",
@@ -2346,7 +2374,7 @@ class Agent:
                 return (
                     "rate limit reached for this key's allowance"
                     f"{suffix} — this is a time window, not a momentary burst, "
-                    f"so retrying now will not clear it. {tail}"
+                    f"and the automatic retries did not clear it. {tail}"
                 )
             return (
                 "rate limited (429) — this model's free tier is throttled. "

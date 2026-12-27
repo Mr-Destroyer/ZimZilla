@@ -564,7 +564,7 @@ def test_window_lookup_never_raises(tmp: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 429s: a burst is retried, a window is not
+# 429s: both burst and window are retried, up to the attempt cap
 # ---------------------------------------------------------------------------
 
 def _rate_limited(message: str, headers: dict | None = None):
@@ -585,10 +585,9 @@ def _rate_limited(message: str, headers: dict | None = None):
 def test_rate_limit_classification() -> None:
     """Which 429s mean "wait a moment" and which mean "this window is spent".
 
-    The distinction is the whole point: retrying a burst is right, retrying an
-    hourly or 7-day allowance burns the window being waited for and ends in a
-    retry storm instead of an explanation. Measured on TokenHarbour, which
-    answers both from the same endpoint.
+    The distinction drives the wording once retries are spent: a window names
+    the allowance and the way out, a burst points at another free model.
+    Measured on TokenHarbour, which answers both from the same endpoint.
     """
     from zimzilla.agent import _rate_limit_detail, _rate_limit_is_a_window
 
@@ -717,12 +716,12 @@ class _FakeClient:
         return self._stream()
 
 
-async def test_window_429_is_not_retried(tmp: Path) -> None:
-    """The retry storm this pins: a window 429 must surface on the first hit.
+async def test_window_429_retries_until_spent(tmp: Path) -> None:
+    """A window 429 is retried up to the attempt cap, not surfaced on hit one.
 
-    Five exponential retries against TokenHarbour's hourly cap spent ~30s and
-    returned the same 429; the operator saw "retry 1/5 … 2/5" and then
-    interrupted. What they needed was the reason, immediately.
+    A rate limit that clears after a few seconds (or on the next allowance
+    tick) should not end the turn: the loop keeps trying five times and only
+    reports the allowance when every retry came back 429.
     """
     agent = Agent(_cfg(tmp))
     failing = _FailingStream(
@@ -730,10 +729,10 @@ async def test_window_429_is_not_retried(tmp: Path) -> None:
     agent._client = _FakeClient(failing)
     events = await _drive(agent, "Hi")
 
-    check("429: a window 429 is attempted exactly once", failing.calls == 1,
+    check("429: a window 429 is tried the full five times", failing.calls == 5,
           str(failing.calls))
-    check("429: no retry event is emitted",
-          not [e for e in events if e.get("type") == "retry"],
+    check("429: each retry is reported",
+          len([e for e in events if e.get("type") == "retry"]) == 4,
           str([e.get("type") for e in events]))
     errors = [e for e in events if e.get("type") == "error"]
     check("429: the operator gets the reason", bool(errors), str(events)[-300:])
@@ -741,19 +740,30 @@ async def test_window_429_is_not_retried(tmp: Path) -> None:
         check("429: the reason names the allowance",
               "allowance" in errors[0]["message"], errors[0]["message"])
 
-    # And the burst case still retries — the fix must not have removed the
-    # backoff that a genuinely transient 429 needs. Two failures then success.
+    # A window that clears on a later attempt must finish the turn.
     agent2 = Agent(_cfg(tmp))
-    burst = _FailingStream(_rate_limited("Too many requests."), fail_times=2)
+    burst = _FailingStream(
+        _rate_limited("Hourly rate limit reached — come back in a little while."),
+        fail_times=2)
     agent2._client = _FakeClient(burst)
     events2 = await _drive(agent2, "Hi")
-    check("429: a burst 429 still retries", burst.calls == 3, str(burst.calls))
-    check("429: the burst is reported as a retry",
+    check("429: a clearing window retries", burst.calls == 3, str(burst.calls))
+    check("429: the retries are reported",
           len([e for e in events2 if e.get("type") == "retry"]) == 2,
           str([e.get("type") for e in events2]))
-    check("429: the burst still finishes the turn",
+    check("429: the turn finishes once the window clears",
           any(e.get("type") == "turn_end" for e in events2),
           str([e.get("type") for e in events2]))
+
+    # The burst wording retries the same way — one policy for every 429.
+    agent3 = Agent(_cfg(tmp))
+    bare = _FailingStream(_rate_limited("Too many requests."), fail_times=2)
+    agent3._client = _FakeClient(bare)
+    events3 = await _drive(agent3, "Hi")
+    check("429: a burst 429 still retries", bare.calls == 3, str(bare.calls))
+    check("429: the burst still finishes the turn",
+          any(e.get("type") == "turn_end" for e in events3),
+          str([e.get("type") for e in events3]))
 
 
 # ---------------------------------------------------------------------------
@@ -978,7 +988,7 @@ async def main() -> int:
         test_window_prefers_the_catalog(tmp)
         test_window_lookup_never_raises(tmp)
         test_rate_limit_classification()
-        await test_window_429_is_not_retried(tmp)
+        await test_window_429_retries_until_spent(tmp)
         await test_rejected_param_is_dropped_and_retried(tmp)
         test_param_rejection_is_not_a_model_name_problem()
         await test_compaction_survives_a_param_rejecting_model(tmp)
