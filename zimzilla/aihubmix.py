@@ -148,7 +148,7 @@ def current_key() -> str | None:
 
     Delegates to :mod:`zimzilla.sources`, which owns ``current-source``. Two
     writers of one selection file is how a switch made here and a switch made
-    with ``/zim-logfare`` end up disagreeing about what is live.
+    with a ``/zim-*`` command end up disagreeing about what is live.
     """
     from . import sources as sources_mod
     return sources_mod.current_key()

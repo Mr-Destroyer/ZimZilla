@@ -1658,9 +1658,6 @@ def probe(base_url: str, api_key: str | None = None, timeout: float = 8.0) -> tu
     A playground has no Models route, so it is checked with a real chat call
     instead — the only thing that proves a route with no catalog and no key.
     """
-    if is_playground(base_url):
-        from . import flex as flex_mod
-        return flex_mod.verify(timeout=timeout)
     url = models_url(base_url)
     headers = {"Accept": "application/json", "User-Agent": "zimzilla"}
     if api_key:

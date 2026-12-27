@@ -422,7 +422,7 @@ def setup_block(message: str, palette: Palette) -> Panel:
             t.append("\n")
         stripped = line.strip()
         if stripped.startswith("/"):
-            # `set it     /logfare-api-setup <key>` — the command is the second
+            # `set it     <setup command> <key>` — the command is the second
             # half of the line, so only that half is highlighted.
             head, _, cmd = line.partition(stripped)
             t.append(head, style=palette.amber)
