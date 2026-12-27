@@ -1025,6 +1025,13 @@ the file up too.
 | `rce_listen` | in some modes | Start a real local TCP listener for a reverse shell. |
 | `rce_sessions` | no | List / select / close shared RCE sessions. |
 | `rce_history` | no | Read the shared RCE journal, including what the operator typed. |
+| `pb_open` | in some modes | Open a URL in the shared **pentest browser** — a live session that keeps its cookies and its logged-in state. See [The pentest browser](#the-pentest-browser). |
+| `pb_see` | no | Look at the page: a screenshot with every clickable element **numbered**, plus the text, the forms and the URL. |
+| `pb_act` | in some modes | Click, type, press, scroll, hover, select or navigate — by mark number. Returns what the action caused. |
+| `pb_net` | no | The network journal: every request, its status, its body, its response. |
+| `pb_tamper` | in some modes | Block, inject a header, replace a response or redirect — for every matching request. |
+| `pb_js` | no | Evaluate JavaScript in the page, with the page's own cookies. |
+| `pb_close` | no | Close the browser session (the journal is kept). |
 | `mcp_<server>_<tool>` | **yes** | Any tool from a connected MCP server. See [MCP](#mcp). |
 
 When a mode makes a tool ask first, you get a modal showing the exact command
@@ -2667,6 +2674,103 @@ every session event; the footer carries the keys.
 
 ---
 
+## The pentest browser
+
+`/see` and `browse` open a page, look at it once and close the browser. That is
+the right shape for *reading* a page and the wrong shape for *testing* one. A
+pentest is a session: you log in, you click, you watch the XHR that fires, you
+replay it with a header changed, you look at what came back.
+
+`/pentest-browser` is that session. One live Chromium, shared by you and the
+model, with one journal.
+
+```text
+/pentest-browser https://target.example/login
+```
+
+The pane opens beside the transcript with the page in it, and from then on you
+and the model are driving the same browser:
+
+| Control | Action |
+|---|---|
+| click the page | click the page — the cell is mapped back to a viewport pixel |
+| type a URL + `Enter` | navigate |
+| `r` | reload |
+| `[` / `]` | narrow / widen the pane |
+| drag the left edge | resize it |
+| `Ctrl+L` | clear the pane's view of the journal |
+| `Esc` | close the pane (the session stays open) |
+
+**The marks are what make the model useful here.** Every interactive element is
+numbered, stamped with `data-zim-mark`, and the numbers are drawn onto the
+screenshot — so what you see is exactly what the model sees. It then says
+`pb_act click mark=7` and the element is resolved by that attribute, not by a
+position in a list, which is what makes the index survive a re-render.
+
+```diagram
+  operator clicks ──┐
+                    ├──► PentestSession.act ──► journal (seq'd)
+  model pb_act ─────┘         │
+                              ├─► subscription ──► pane paints it
+                              └─► Agent._browser_context ──► next prompt
+                                                       (source=operator|page;
+                                                        the model's own output
+                                                        already arrived as a
+                                                        tool_result)
+```
+
+**No mitmproxy.** `context.route()` is a proxy for the browser's own traffic,
+in-process, with the DOM in the same object. It sees every request and body,
+and it can block, inject a header, replace a response or redirect — and unlike
+a wire proxy it also knows what is clickable and can click it. `/zimsuite`
+stays for the traffic a browser cannot see: thick clients, mobile apps, anything
+that is not a page.
+
+**The scope guard lives in the route handler**, which is the one place every
+request must pass through — document, XHR, subresource, websocket handshake. A
+denied host is aborted there, not merely refused at `pb_open`, because a page's
+XHR is a request the model never named.
+
+**One thread, and that is not a detail.** Playwright's sync API is thread-affine:
+a `page.evaluate()` from a thread other than the one that made the page raises
+`greenlet.error: Cannot switch to a different thread`. So the browser lives on a
+dedicated thread and every call goes through `PentestSession.call`, which puts a
+closure on a queue and waits. The `page` object never leaves that thread.
+
+**The journal is delta-based.** The model is told what the operator did and what
+the page did since it last looked — never its own `pb_*` output, which already
+arrived as a tool result. Endpoints are deduped by templated path, so a feed
+that fires 200 requests for 200 items reads as one line with a count:
+
+```text
+[PENTEST BROWSER — live; you and the operator share this session]
+URL  https://target.example/account/settings  (200, text/html)
+Marks 14 interactive elements — pb_see for the numbered screenshot
+
+Since you last looked (3 event(s)):
+  · operator: clicked #7
+  · POST /api/v1/profile 200 json 412B body='{"email":"a@b.c"}'
+  · console: error: TypeError: token is undefined (app.js:412)
+
+Endpoints (4 unique, newest first):
+  POST /api/v1/profile        200  json   412B
+  GET  /api/v1/profile        200  json   1.2K
+  GET  /static/app.js         200  js     88K
+  GET  /api/v1/me             401  json    62B
+```
+
+- `pb_open`, `pb_act` and `pb_tamper` change a live application, so they are
+  gated exactly as `bash` is — auto in the full-auto modes, denied in `plan`
+  and `edits`. `pb_see`, `pb_net`, `pb_js` and `pb_close` are ungated, the same
+  way `grep` and `list_dir` are.
+- Playwright dispatches `response` and `console` events only while a call is in
+  flight, so the pane pumps the queue on a timer while it is open. Without that
+  the net log would sit still while the page kept fetching.
+- Passwords are masked in the form report, so a value never reaches the journal.
+- Headless by default, matching `browse`. `ZIMZILLA_BROWSER_HEADED=1` watches it.
+
+---
+
 ## Memory
 
 ZimZilla keeps a small, local operator memory in `~/.zimzilla/memory.json`
@@ -4033,6 +4137,10 @@ zimzilla/                     the package
                               webshell/DVWA/reverse transports
   ui/rcepane.py               the RCE pane — one shell the operator and the
                               model both drive, through the same journal
+  pentest.py                  the shared pentest browser — one live Chromium,
+                              one journal, marks, tamper rules, the route guard
+  ui/pentestpane.py           the pentest pane — the page, its net log, and a
+                              click map back to a viewport pixel
   voice.py                    launch greeting and idle recap (Edge TTS / mpv)
   memory.py                   local operator facts — name, likes, preferences
   skills.py                   installed skills — SKILL.md discovery, the pinned

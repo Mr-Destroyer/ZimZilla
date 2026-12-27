@@ -99,6 +99,7 @@ from .suiteui import SuiteScreen
 from .widgets import (ChatPane, HeaderBar, ImagePane, PromptInput,
                       StatusBar, ZimPane)
 from .rcepane import RCEPane
+from .pentestpane import PentestPane
 
 
 #: What `/zim-opencode` says while it works. Deliberately no counts: how many
@@ -1000,6 +1001,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
     ]),
     ("recon", "RECON", "open-source intelligence and exposure", [
         ("/see <url> [question]", "open a page in a real browser — screenshots, video, comments"),
+        ("/pentest-browser [url]", "a live browser you and the model share — click, watch the API, tamper"),
         ("/osint [kind] <target>", "open-source recon — email, phone, socials"),
         ("/osint-tree [kind|path]", "re-show a finished recon as a result tree"),
         ("/leadgen <niche> <location>", "passive local lead gen — audit, drafts, never sends"),
@@ -1481,6 +1483,7 @@ class ZimZillaApp(App):
             yield ChatPane(self.palette, rain=self.rain_on)
             yield ImagePane(self.palette)
             yield RCEPane(self.palette)
+            yield PentestPane(self.palette)
             yield ZimPane(self.palette)
             yield TelemetryRail(self.palette, total_context=self.cfg.context_window)
         with Vertical(id="bottom-dock"):
@@ -2445,6 +2448,13 @@ class ZimZillaApp(App):
             rce_info = (ev.get("meta") or {}).get("rce_pane")
             if rce_info:
                 self._show_rce_pane(rce_info)
+            # The pentest browser. Every pb_* result carries this, so the pane
+            # opens the moment a page is opened and refreshes on every action —
+            # the operator is looking at the same session the model is driving,
+            # without asking for it.
+            pb_info = (ev.get("meta") or {}).get("pentest_pane")
+            if pb_info:
+                self._show_pentest_pane(pb_info)
             if tele is not None:
                 tele.note_result(ev["name"], not ev["is_error"])
             if loop is not None:
@@ -2982,6 +2992,279 @@ class ZimZillaApp(App):
                         pane.set_session(session)
                         break
 
+    # ---- pentest browser pane ---------------------------------------------
+    def _pentest_pane(self) -> PentestPane | None:
+        try:
+            return self.query_one(PentestPane)
+        except Exception:  # noqa: BLE001 - before compose, or tearing down
+            return None
+
+    def _pentest_session(self):
+        """The one session the tools and this pane share. None if it cannot load."""
+        try:
+            from .. import pentest as pb_mod
+            return pb_mod.manager_for(self.cfg)
+        except Exception as e:  # noqa: BLE001 - a broken pane must not kill a turn
+            self._sys_line(f"pentest browser: {type(e).__name__}: {e}", warn=True)
+            return None
+
+    def _show_pentest_pane(self, info: dict) -> None:
+        """Open or refresh the browser pane from a ``pb_*`` tool result.
+
+        Three actions, all of them from the tool's own meta:
+
+        ``show``    — a page was opened or acted on: make the pane visible,
+                      point it at the URL, load the screenshot, and repaint the
+                      journal so a pane re-opened mid-engagement is not blank.
+        ``refresh`` — a read call (``pb_net``, ``pb_js``): repaint, do not
+                      re-open. The operator closed the pane on purpose; a
+                      ``pb_net`` should not undo that.
+        ``hide``    — ``pb_close``: put the pane away.
+        """
+        pane = self._pentest_pane()
+        if pane is None:
+            return
+        action = str(info.get("action") or "show")
+        try:
+            if action == "hide":
+                pane.hide()
+                return
+            if action == "show":
+                pane.show(url=str(info.get("url") or ""),
+                          shot=str(info.get("shot") or ""),
+                          history=self._pentest_history_events())
+                self._pentest_attach_subscription()
+                return
+            if pane.has_class("visible"):
+                pane.refresh_journal(self._pentest_history_events())
+        except Exception as e:  # noqa: BLE001 - a broken pane must not kill a turn
+            self._sys_line(f"pentest pane: {type(e).__name__}: {e}", warn=True)
+
+    def _pentest_history_events(self) -> list[dict]:
+        """The session's journal, as the pane paints it."""
+        session = self._pentest_session()
+        if session is None:
+            return []
+        try:
+            return session.history(after=0, limit=PentestPane.MAX_LINES)
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _pentest_attach_subscription(self) -> None:
+        """Route the session's live events into the pane, once per session.
+
+        ``subscribe`` is on the session, not the pane, so this is idempotent: a
+        second attach for the same session is a no-op, which matters because
+        every ``pb_open`` would otherwise add another callback and paint each
+        event twice.
+        """
+        session = self._pentest_session()
+        pane = self._pentest_pane()
+        if session is None or pane is None:
+            return
+        marker = "_pentest_ui_hooked"
+        if getattr(session, marker, False):
+            return
+        setattr(session, marker, True)
+
+        def paint(event) -> None:
+            # The session records on the browser thread. Textual must be
+            # touched on the UI thread only, and the app is the only thing that
+            # knows which thread that is.
+            payload = event.to_dict() if hasattr(event, "to_dict") else dict(event)
+            try:
+                self.call_from_thread(self._pentest_paint_event, payload)
+            except Exception:  # noqa: BLE001 - tearing down, or no loop yet
+                pass
+
+        try:
+            session.subscribe(paint)
+        except Exception:  # noqa: BLE001
+            setattr(session, marker, False)
+
+    def _pentest_paint_event(self, payload: dict) -> None:
+        """Paint one live event on the UI thread."""
+        pane = self._pentest_pane()
+        if pane is None:
+            return
+        pane.note_event(payload)
+
+    def on_pentest_pane_submitted(self, event: PentestPane.Submitted) -> None:
+        """The operator typed a URL into the pane — open it."""
+        url = (event.url or "").strip()
+        if not url:
+            return
+        self._pentest_operator("goto", url=url)
+
+    def on_pentest_pane_clicked(self, event: PentestPane.Clicked) -> None:
+        """The operator clicked the picture — click the page at that pixel."""
+        self._pentest_operator("click", x=event.x, y=event.y)
+
+    def on_pentest_pane_keyed(self, event: PentestPane.Keyed) -> None:
+        """A key the pane forwards to the page rather than handling itself."""
+        if event.key == "reload":
+            self._pentest_operator("reload")
+
+    def on_pentest_pane_pump(self, event: PentestPane.Pump) -> None:
+        """Let the browser thread drain Playwright's event queue.
+
+        Playwright dispatches ``response`` and ``console`` events only while a
+        call is in flight. With the model idle and the operator just watching,
+        nothing is in flight, so the net log would sit still while the page
+        kept fetching. This is that call, on a worker so the UI never waits.
+        """
+        self._pentest_pump_worker()
+
+    @work(exclusive=False, thread=True, group="pentest-pump")
+    def _pentest_pump_worker(self) -> None:
+        session = self._pentest_session()
+        if session is None or not session.alive:
+            return
+        try:
+            session.wait(120)
+        except Exception:  # noqa: BLE001 - a closed session is not an error
+            pass
+
+    @work(exclusive=False, thread=True, group="pentest-operator")
+    def _pentest_operator(self, action: str, **kw) -> None:
+        """Run an operator action off the UI thread.
+
+        The browser call blocks — a navigation is seconds — so it goes on a
+        worker and the journal comes back through the subscription the pane
+        already has. Nothing is painted here.
+        """
+        session = self._pentest_session()
+        if session is None:
+            return
+        try:
+            if action == "goto":
+                session.open(kw.get("url", ""), wait_ms=600)
+            else:
+                session.act(action, x=kw.get("x"), y=kw.get("y"),
+                            source="operator")
+        except Exception as e:  # noqa: BLE001 - a failed click must not kill the pane
+            self.call_from_thread(
+                self._sys_line, f"pentest browser: {e}", warn=True)
+
+    def _cmd_pentest_browser(self, args=None) -> None:
+        """``/pentest-browser [url]`` — open the shared browser pane.
+
+        With a URL it opens that page and hands the model a turn, so the model
+        starts from a picture of the page rather than from nothing. Without
+        one it just shows the pane, which is what the operator wants when they
+        are about to drive it themselves.
+        """
+        args = list(args or [])
+        pane = self._pentest_pane()
+        if pane is None:
+            self._sys_line("the pentest pane is not available in this layout",
+                           warn=True)
+            return
+        if args and args[0].lower() in ("close", "off", "hide"):
+            pane.hide()
+            self._sys_line("pentest browser pane hidden — /pentest-browser "
+                           "brings it back", ok=True)
+            return
+        session = self._pentest_session()
+        if session is None:
+            return
+        url = " ".join(str(a) for a in args).strip()
+        if not url:
+            pane.show(history=self._pentest_history_events())
+            self._pentest_attach_subscription()
+            self._sys_line(
+                "pentest browser open — type a url in the pane, or let the "
+                "model call pb_open. Click the page to click it.", ok=True)
+            return
+        try:
+            from .. import browser as browser_mod
+            clean = browser_mod.normalise_url(url)
+        except browser_mod.BrowserError as e:
+            self._sys_line(str(e), warn=True)
+            return
+        from urllib.parse import urlsplit
+        host = urlsplit(clean).hostname or ""
+        allowed, reason = self.agent.scope.allows(host)
+        if not allowed:
+            self._sys_line(f"⛔ BLOCKED — SCOPE GUARD — {host}: {reason}",
+                           warn=True)
+            return
+        if self.busy:
+            self._sys_line("harness is busy — Ctrl+C to interrupt", warn=True)
+            return
+        self.busy = True
+        bar = self._status_bar()
+        if bar is not None:
+            bar.set_activity(f"opening {host}", busy=True)
+        self._sys_line(f"opening {clean} in the shared pentest browser…")
+        self._pentest_open_worker(clean)
+
+    @work(exclusive=True, thread=True, group="pentest-open")
+    def _pentest_open_worker(self, url: str) -> None:
+        """The blocking half: open the page, then hand it back to the UI."""
+        session = self._pentest_session()
+        if session is None:
+            self.call_from_thread(self._pentest_open_done, None, url)
+            return
+        try:
+            result = session.open(url, wait_ms=1200)
+        except Exception as e:  # noqa: BLE001 - a page must not kill the app
+            self.call_from_thread(self._pentest_open_failed, str(e))
+            return
+        self.call_from_thread(self._pentest_open_done, result, url)
+
+    def _pentest_open_failed(self, error: str) -> None:
+        self.busy = False
+        bar = self._status_bar()
+        if bar is not None:
+            bar.set_activity("idle", busy=False)
+        self._sys_line(f"/pentest-browser failed: {error}", warn=True)
+        try:
+            self.query_one("#input", Input).focus()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _pentest_open_done(self, result: dict | None, url: str) -> None:
+        """The UI half: show the page, then ask the model about it."""
+        self.busy = False
+        bar = self._status_bar()
+        if bar is not None:
+            bar.set_activity("idle", busy=False)
+        if not result:
+            self._pentest_open_failed("the browser did not return a page")
+            return
+        p = self.palette
+        chat = self.query_one(ChatPane)
+        t = Text()
+        t.append("  ◈ BROWSER   ", style=f"bold {p.accent}")
+        t.append((result.get("title") or "(no title)")[:110] + "\n",
+                 style=p.primary)
+        t.append("  ◈ URL       ", style=f"bold {p.accent}")
+        t.append(result.get("url") or url, style=p.dim)
+        t.append("\n  ◈ MARKS     ", style=f"bold {p.accent}")
+        t.append(f"{len(result.get('marks') or [])} interactive element(s) — "
+                 "click the page, or the model can name a mark\n", style=p.dim)
+        if result.get("shot"):
+            t.append("  ◈ EVIDENCE  ", style=f"bold {p.accent}")
+            t.append(str(Path(result["shot"]).parent) + "\n", style=p.dim)
+        chat.write_block(t)
+        self._show_pentest_pane({"action": "show",
+                                 "url": result.get("url") or url,
+                                 "shot": result.get("shot") or ""})
+        # Hand the model a turn so it starts from the picture rather than from
+        # nothing. The screenshot travels as an image path, the same way
+        # /see's does.
+        self._run_turn(
+            f"The pentest browser is open on {result.get('url') or url}. "
+            "This is a live session you share with the operator: it keeps its "
+            "cookies and its logged-in state, and every request it makes is in "
+            "the journal. Look at the page, then start testing it — pb_see for "
+            "the numbered screenshot, pb_act to click or type, pb_net for the "
+            "API calls, pb_tamper to change what it sends or receives.",
+            display=f"/pentest-browser {url}",
+            image_paths=[result["shot"]] if result.get("shot") else None,
+        )
+
     def _show_image_pane(self, info: dict) -> None:
         """Open or update the viewer from a ``show_image`` tool result."""
         pane = self._image_pane()
@@ -3035,8 +3318,19 @@ class ZimZillaApp(App):
         """Hosts a bash command names — shown on the card, never enforced here.
 
         Reuses the scope guard's extractor, so the card shows exactly what the
-        deny-list would have looked at.
+        deny-list would have looked at. A ``pb_*`` call names its host in the
+        URL argument, so the card shows that instead of nothing.
         """
+        if name.startswith("pb_"):
+            url = str(args.get("url") or "")
+            if not url:
+                return []
+            try:
+                from urllib.parse import urlsplit
+                host = urlsplit(url if "//" in url else "https://" + url).hostname
+                return [host] if host else []
+            except ValueError:
+                return []
         if name != "bash":
             return []
         command = args.get("command", "")
@@ -3310,6 +3604,7 @@ class ZimZillaApp(App):
             "team": lambda a: self._cmd_team(a),
             "todos": lambda a: self._cmd_todos(a),
             "rce": lambda a: self._cmd_rce(a),
+            "pentest-browser": lambda a: self._cmd_pentest_browser(a),
             "update": lambda a: self._cmd_update(a),
             "see": lambda a: self._cmd_see(a),
             "osint": lambda a: self._cmd_osint(a),

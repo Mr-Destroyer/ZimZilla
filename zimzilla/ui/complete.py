@@ -138,6 +138,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/rce", "the shared remote shell — toggle the pane, or list sessions"),
     ("/team", "fan the task out across parallel agents"),
     ("/see", "open a page in a real browser — screenshots, video, comments"),
+    ("/pentest-browser", "a live browser you and the model share — click, watch the API, tamper"),
     ("/osint", "open-source recon on a target"),
     ("/osint-tree", "re-show a finished recon as a result tree"),
     ("/leadgen", "local leads: passive audit + outreach drafts"),

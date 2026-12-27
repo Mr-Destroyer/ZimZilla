@@ -343,6 +343,225 @@ TOOL_SCHEMAS: list[dict] = [
             "required": ["url"],
         },
     },
+    # ---- the pentest browser ---------------------------------------------
+    # One live Chromium that the model and the operator share. Unlike
+    # ``browse`` — which opens a page, looks once and closes — this is a
+    # session: it keeps its cookies, its DOM and its network journal, and the
+    # model can act on it. The pane shows the same session the model drives.
+    {
+        "name": "pb_open",
+        "description": (
+            "Open a URL in the shared pentest browser and start a session. "
+            "The browser stays open: cookies, localStorage and the logged-in "
+            "state persist across every later pb_* call, and the operator "
+            "watches the same window in the pentest pane. Returns a numbered "
+            "screenshot (every clickable element is marked with a number), "
+            "the visible text, the forms on the page, and the endpoints it "
+            "hit. Use pb_act with a mark number to click or type. This is the "
+            "tool for testing a live application — logging in, walking a "
+            "workflow, watching the API calls it makes."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string",
+                        "description": "The page to open (http/https)."},
+                "wait_ms": {
+                    "type": "integer",
+                    "description": "Extra wait after load for JavaScript to "
+                                   "settle (default 1200).",
+                },
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "pb_see",
+        "description": (
+            "Look at the current page in the pentest browser: a screenshot "
+            "with every interactive element numbered, the visible text, the "
+            "forms and their fields, and the current URL. The numbers are "
+            "what pb_act takes as `mark`. Call this after anything that "
+            "changes the page, and whenever you need to know what is on "
+            "screen before deciding what to do next."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "full_page": {
+                    "type": "boolean",
+                    "description": "Capture the whole page rather than the "
+                                   "viewport (default false — the viewport is "
+                                   "what a person sees, and the marks are "
+                                   "drawn on it).",
+                },
+                "max_text": {
+                    "type": "integer",
+                    "description": "Cap on visible text characters "
+                                   "(default 8000).",
+                },
+            },
+        },
+    },
+    {
+        "name": "pb_act",
+        "description": (
+            "Act on the page in the pentest browser: click, type, press a "
+            "key, scroll, hover, select an option, or navigate. Name the "
+            "element by its `mark` number from pb_see — that is the reliable "
+            "way, because the mark is an attribute on the element and "
+            "survives a re-render. Returns the new URL, the title, and every "
+            "request, console error and dialog the action caused — which is "
+            "usually the interesting part: a click that fires a POST and a "
+            "JS error is a finding."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["click", "type", "press", "scroll", "hover",
+                             "select", "back", "forward", "reload", "goto"],
+                    "description": "What to do.",
+                },
+                "mark": {
+                    "type": "integer",
+                    "description": "The element's number from pb_see. "
+                                   "Required for click, type, hover, select "
+                                   "unless x/y are given.",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Text to type (action=type).",
+                },
+                "key": {
+                    "type": "string",
+                    "description": "Key to press, e.g. Enter, Tab, Escape "
+                                   "(action=press; default Enter).",
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Option value to select (action=select).",
+                },
+                "x": {"type": "integer",
+                      "description": "Viewport x to click (action=click, "
+                                     "instead of a mark)."},
+                "y": {"type": "integer",
+                      "description": "Viewport y to click (action=click, "
+                                     "instead of a mark)."},
+                "dy": {"type": "integer",
+                       "description": "Pixels to scroll (action=scroll; "
+                                      "default 400, negative scrolls up)."},
+                "url": {"type": "string",
+                        "description": "URL to navigate to (action=goto)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "pb_net",
+        "description": (
+            "Read the pentest browser's network journal: every request the "
+            "page made, with method, URL, status, content type, size, the "
+            "request body and the response body. This is how you see the API "
+            "behind the UI — the endpoints, the parameters, the auth "
+            "headers, the error responses. Filter by a substring of the URL "
+            "to narrow it."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "filter": {
+                    "type": "string",
+                    "description": "Only requests whose URL contains this "
+                                   "substring, e.g. '/api/' or 'login'.",
+                },
+                "after": {
+                    "type": "integer",
+                    "description": "Only events after this sequence number — "
+                                   "use the seq from a previous pb_net to "
+                                   "read only what is new.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "How many of the newest to return "
+                                   "(default 60).",
+                },
+            },
+        },
+    },
+    {
+        "name": "pb_tamper",
+        "description": (
+            "Change what the pentest browser sends or receives, for every "
+            "matching request from now on. `block` kills the request, "
+            "`header` injects or overrides a request header, `replace` swaps "
+            "the response body, `redirect` answers with a 302. The match is a "
+            "substring of the full URL, or a regex when it starts with 're:'. "
+            "This is how you test what the app does with a header it did not "
+            "expect, a response it did not send, or a request that never "
+            "arrives."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["block", "header", "replace", "redirect"],
+                    "description": "What the rule does.",
+                },
+                "match": {
+                    "type": "string",
+                    "description": "URL substring, or 're:<regex>'.",
+                },
+                "value": {
+                    "type": "string",
+                    "description": "The header value, the replacement body, "
+                                   "or the redirect target.",
+                },
+                "header": {
+                    "type": "string",
+                    "description": "Header name (kind=header; default X-Zim).",
+                },
+                "mime": {
+                    "type": "string",
+                    "description": "Content type of a replacement body "
+                                   "(kind=replace; default text/plain).",
+                },
+            },
+            "required": ["kind", "match"],
+        },
+    },
+    {
+        "name": "pb_js",
+        "description": (
+            "Evaluate JavaScript in the pentest browser's page and return the "
+            "result. The escape hatch: read a token out of localStorage, call "
+            "an API with the page's own session, inspect a JS object the app "
+            "keeps in memory, or drive something no click can reach. The "
+            "script runs in the page's origin with the page's cookies."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "script": {
+                    "type": "string",
+                    "description": "JavaScript to evaluate. An expression, or "
+                                   "an async arrow function for anything "
+                                   "that awaits.",
+                },
+            },
+            "required": ["script"],
+        },
+    },
+    {
+        "name": "pb_close",
+        "description": (
+            "Close the pentest browser session and release the browser. The "
+            "journal is kept, so pb_net still reads what the session saw."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
     {
         # Images are files the model can be handed directly. This is how it
         # examines a screenshot more closely, opens a downloaded thumbnail, or
@@ -1011,6 +1230,22 @@ SUITE_TOOLS = frozenset({"suite_history", "suite_flow", "suite_repeater",
                          "suite_intruder", "suite_crawl", "suite_urls",
                          "suite_seed", "suite_intercept"})
 
+#: The pentest browser. ``pb_open`` and ``pb_act`` change a live application —
+#: they click, they type, they submit — so they are gated exactly as ``bash``
+#: is: listed in ``auto`` for the full-auto modes and ``deny`` for the ones
+#: that forbid acting on a target. The read side (``pb_see``, ``pb_net``,
+#: ``pb_js``) is ungated for the same reason ``grep`` is: looking changes
+#: nothing, and the journal is already on the operator's screen.
+#:
+#: ``pb_js`` is the awkward one. It *can* change the page — it is arbitrary
+#: JavaScript in the target's origin — but it is also the only way to read a
+#: token out of localStorage or call an API with the page's own session, which
+#: is the whole point of the feature. It is left ungated and the mode's deny
+#: list is what stops it in plan mode, the same posture ``browse`` has.
+PB_ACT_TOOLS = {"pb_open", "pb_act", "pb_tamper"}
+PB_READ_TOOLS = {"pb_see", "pb_net", "pb_js", "pb_close"}
+PENTEST_TOOLS = PB_ACT_TOOLS | PB_READ_TOOLS
+
 TOOL_NAMES = [t["name"] for t in TOOL_SCHEMAS]
 
 # Tools that require an explicit user confirmation.
@@ -1029,7 +1264,7 @@ RCE_ACT_TOOLS = {"rce_connect", "rce_listen", "rce_exec"}
 RCE_READ_TOOLS = {"rce_sessions", "rce_history"}
 RCE_TOOLS = RCE_ACT_TOOLS | RCE_READ_TOOLS
 
-GATED_TOOLS = {"bash", "write_file", "edit_file"} | RCE_ACT_TOOLS
+GATED_TOOLS = {"bash", "write_file", "edit_file"} | RCE_ACT_TOOLS | PB_ACT_TOOLS
 
 #: The tools a hunt agent may call but an ordinary session may not. See
 #: ``Agent.can_report``: advertising report_finding to a session that has no
@@ -2123,6 +2358,263 @@ def _tool_suite_intercept(args: dict, cfg) -> ToolResult:
     return ToolResult(f"intercept {'on' if on else 'off'}")
 
 
+# ---- the pentest browser --------------------------------------------------
+#
+# One live Chromium shared by the model and the operator's pane. Every result
+# carries ``meta["pentest_pane"]``, which is how the pane opens and refreshes —
+# the same contract the ``rce_*`` tools use for the RCE pane, and for the same
+# reason: the operator must be looking at the session the model is driving
+# without having to ask for it.
+
+def _pb(cfg):
+    """The one session for this config, or None if the module cannot load."""
+    from . import pentest as pb_mod
+
+    return pb_mod.manager_for(cfg)
+
+
+def _pb_report(result: dict, *, max_text: int = 8_000) -> str:
+    """The text half of a ``see``: URL, title, marks, forms, text.
+
+    The screenshot travels separately through ``meta["images"]``; this is the
+    index that makes the picture actionable, because it is where the mark
+    numbers are named.
+    """
+    lines = [f"URL    {result.get('url', '')}"]
+    if result.get("title"):
+        lines.append(f"TITLE  {result['title']}")
+    if result.get("status"):
+        lines.append(f"STATUS {result['status']}")
+    marks = result.get("marks") or []
+    lines.append(f"MARKS  {len(marks)} interactive element(s) — "
+                 "pb_act takes these numbers")
+    for m in marks:
+        lines.append("  " + _pb_mark_line(m))
+    forms = result.get("forms") or []
+    if forms:
+        lines.append("")
+        lines.append(f"FORMS  {len(forms)}")
+        for f in forms:
+            fields = ", ".join(
+                f"{x.get('name')}:{x.get('type') or 'text'}"
+                for x in f.get("fields") or [])
+            lines.append(f"  {f.get('method', 'GET')} {f.get('action', '')}")
+            lines.append(f"    {fields}")
+    text = (result.get("text") or "").strip()
+    if text:
+        lines.append("")
+        lines.append("VISIBLE TEXT")
+        lines.append(text[:max_text])
+    return "\n".join(lines)
+
+
+def _pb_mark_line(m: dict) -> str:
+    bits = [f"#{m.get('i')}", str(m.get("tag") or "?")]
+    if m.get("type") and m["type"] not in ("text", "submit"):
+        bits.append(m["type"])
+    if m.get("name"):
+        bits.append(f"name={m['name']}")
+    if m.get("text"):
+        bits.append(f'"{str(m["text"])[:48]}"')
+    if not m.get("vis", True):
+        bits.append("(offscreen)")
+    return "  ".join(bits)
+
+
+def _pb_meta(result: dict, *, action: str = "show") -> dict:
+    """The pane descriptor every ``pb_*`` result carries."""
+    meta: dict = {"pentest_pane": {"action": action,
+                                   "url": result.get("url", "")}}
+    shot = result.get("shot")
+    if shot:
+        meta["images"] = [shot]
+        meta["pentest_pane"]["shot"] = shot
+    return meta
+
+
+def _tool_pb_open(args: dict, cfg) -> ToolResult:
+    from . import pentest as pb_mod
+
+    url = _text(args.get("url", "")).strip()
+    if not url:
+        return ToolResult("a url is required", is_error=True)
+    try:
+        wait_ms = max(0, min(int(args.get("wait_ms", 1200)), 20_000))
+    except (TypeError, ValueError):
+        wait_ms = 1200
+    try:
+        result = _pb(cfg).open(url, wait_ms=wait_ms)
+    except pb_mod.PentestError as e:
+        return ToolResult(f"pb_open failed: {e}", is_error=True)
+    except Exception as e:  # noqa: BLE001 - a page must not crash a turn
+        return ToolResult(f"pb_open failed: {type(e).__name__}: {e}",
+                          is_error=True)
+    return ToolResult(
+        _truncate(_pb_report(result, max_text=cfg.max_output_chars),
+                  cfg.max_output_chars),
+        meta=_pb_meta(result))
+
+
+def _tool_pb_see(args: dict, cfg) -> ToolResult:
+    from . import pentest as pb_mod
+
+    try:
+        max_text = max(500, min(int(args.get("max_text") or 8_000),
+                                cfg.max_output_chars))
+    except (TypeError, ValueError):
+        max_text = 8_000
+    try:
+        result = _pb(cfg).see(full_page=bool(args.get("full_page", False)),
+                              max_text=max_text)
+    except pb_mod.PentestError as e:
+        return ToolResult(f"pb_see failed: {e}", is_error=True)
+    except Exception as e:  # noqa: BLE001
+        return ToolResult(f"pb_see failed: {type(e).__name__}: {e}",
+                          is_error=True)
+    return ToolResult(
+        _truncate(_pb_report(result, max_text=max_text),
+                  cfg.max_output_chars),
+        meta=_pb_meta(result))
+
+
+def _tool_pb_act(args: dict, cfg) -> ToolResult:
+    from . import pentest as pb_mod
+
+    action = _text(args.get("action", "")).strip().lower()
+    if not action:
+        return ToolResult("an action is required", is_error=True)
+    mark = args.get("mark")
+    try:
+        mark = int(mark) if mark is not None and str(mark).strip() != "" else None
+    except (TypeError, ValueError):
+        mark = None
+    try:
+        dy = int(args.get("dy") or 0)
+    except (TypeError, ValueError):
+        dy = 0
+    x = args.get("x")
+    y = args.get("y")
+    try:
+        x = int(x) if x is not None else None
+        y = int(y) if y is not None else None
+    except (TypeError, ValueError):
+        x = y = None
+    try:
+        result = _pb(cfg).act(
+            action, mark=mark, text=_text(args.get("text", "")),
+            key=_text(args.get("key", "")), value=_text(args.get("value", "")),
+            x=x, y=y, dy=dy, url=_text(args.get("url", "")))
+    except pb_mod.PentestError as e:
+        return ToolResult(f"pb_act failed: {e}", is_error=True)
+    except Exception as e:  # noqa: BLE001
+        return ToolResult(f"pb_act failed: {type(e).__name__}: {e}",
+                          is_error=True)
+
+    lines = [f"{action} → {result.get('url', '')}"]
+    if result.get("title"):
+        lines.append(f"title: {result['title']}")
+    lines.append(f"{result.get('marks', 0)} interactive element(s) — "
+                 "pb_see for the numbered screenshot")
+    events = result.get("events") or []
+    if events:
+        lines.append("")
+        lines.append(f"caused {len(events)} event(s):")
+        for e in events:
+            lines.append("  · " + e)
+    else:
+        lines.append("")
+        lines.append("no requests, console errors or dialogs fired")
+    return ToolResult(_truncate("\n".join(lines), cfg.max_output_chars),
+                      meta=_pb_meta(result))
+
+
+def _tool_pb_net(args: dict, cfg) -> ToolResult:
+    from . import pentest as pb_mod
+
+    try:
+        after = int(args.get("after") or 0)
+        limit = max(1, min(int(args.get("limit") or 60), 400))
+    except (TypeError, ValueError):
+        return ToolResult("pb_net: after and limit must be integers",
+                          is_error=True)
+    try:
+        rows = _pb(cfg).net(filter=_text(args.get("filter", "")),
+                            after=after, limit=limit)
+    except pb_mod.PentestError as e:
+        return ToolResult(f"pb_net failed: {e}", is_error=True)
+    if not rows:
+        return ToolResult("(no matching requests in the journal)",
+                          meta={"pentest_pane": {"action": "refresh"}})
+    out = []
+    for r in rows:
+        head = (f"[{r['seq']}] {r['method']} {r['url']} → "
+                f"{r['status'] or 'failed'}  {r['mime']}")
+        out.append(head)
+        if r.get("req_body"):
+            out.append(f"  request:  {r['req_body'][:600]}")
+        if r.get("resp_body"):
+            out.append(f"  response: {r['resp_body'][:1200]}")
+        if r.get("text"):
+            out.append(f"  note:     {r['text'][:200]}")
+    return ToolResult(_truncate("\n".join(out), cfg.max_output_chars),
+                      meta={"pentest_pane": {"action": "refresh"}})
+
+
+def _tool_pb_tamper(args: dict, cfg) -> ToolResult:
+    from . import pentest as pb_mod
+
+    try:
+        rule = _pb(cfg).tamper(
+            _text(args.get("kind", "")), _text(args.get("match", "")),
+            value=_text(args.get("value", "")),
+            header=_text(args.get("header", "")),
+            mime=_text(args.get("mime", "")))
+    except pb_mod.PentestError as e:
+        return ToolResult(f"pb_tamper failed: {e}", is_error=True)
+    except Exception as e:  # noqa: BLE001
+        return ToolResult(f"pb_tamper failed: {type(e).__name__}: {e}",
+                          is_error=True)
+    return ToolResult(
+        f"rule {rule['id']} active: {rule['kind']} {rule['match']}"
+        + (f" → {rule['value'][:80]}" if rule.get("value") else "")
+        + "\nIt applies to every matching request from now on. "
+          "pb_tamper with kind=block and the same match replaces nothing — "
+          "rules stack, so clear the session to remove them.",
+        meta={"pentest_pane": {"action": "refresh"}})
+
+
+def _tool_pb_js(args: dict, cfg) -> ToolResult:
+    from . import pentest as pb_mod
+
+    script = _text(args.get("script", ""))
+    if not script.strip():
+        return ToolResult("pb_js needs a script", is_error=True)
+    try:
+        out = _pb(cfg).js(script)
+    except pb_mod.PentestError as e:
+        return ToolResult(f"pb_js failed: {e}", is_error=True)
+    except Exception as e:  # noqa: BLE001
+        return ToolResult(f"pb_js failed: {type(e).__name__}: {e}",
+                          is_error=True)
+    return ToolResult(_truncate(out or "(no value)", cfg.max_output_chars),
+                      meta={"pentest_pane": {"action": "refresh"}})
+
+
+def _tool_pb_close(args: dict, cfg) -> ToolResult:
+    from . import pentest as pb_mod
+
+    session = getattr(cfg, "_pentest_session", None)
+    if session is None:
+        return ToolResult("no pentest browser session is open")
+    try:
+        session.close()
+    except Exception as e:  # noqa: BLE001
+        return ToolResult(f"pb_close failed: {type(e).__name__}: {e}",
+                          is_error=True)
+    return ToolResult("pentest browser closed — the journal is kept",
+                      meta={"pentest_pane": {"action": "hide"}})
+
+
 def _tool_show_image(args: dict, cfg) -> ToolResult:
     """Put a picture in the operator's viewer. Display, not analysis."""
     from . import browser as browser_mod
@@ -3151,6 +3643,13 @@ _DISPATCH = {
     "suite_urls": _tool_suite_urls,
     "suite_seed": _tool_suite_seed,
     "suite_intercept": _tool_suite_intercept,
+    "pb_open": _tool_pb_open,
+    "pb_see": _tool_pb_see,
+    "pb_act": _tool_pb_act,
+    "pb_net": _tool_pb_net,
+    "pb_tamper": _tool_pb_tamper,
+    "pb_js": _tool_pb_js,
+    "pb_close": _tool_pb_close,
     "show_image": _tool_show_image,
     "watch_video": _tool_watch_video,
     "generate_image": _tool_generate_image,
@@ -3198,6 +3697,28 @@ def summarise_call(name: str, args: dict, cfg, max_len: int = 70) -> str:
     if name == "browse":
         u = str(args.get("url", ""))
         return "$ " + (u if len(u) <= max_len else u[: max_len - 2] + "…")
+    if name == "pb_open":
+        u = str(args.get("url", ""))
+        return "◈ " + (u if len(u) <= max_len else u[: max_len - 2] + "…")
+    if name == "pb_act":
+        act = str(args.get("action", "?"))
+        mark = args.get("mark")
+        label = f"◈ {act}" + (f" #{mark}" if mark is not None else "")
+        if args.get("text"):
+            label += f" {str(args['text'])[:30]!r}"
+        return label
+    if name == "pb_see":
+        return "◈ see the page"
+    if name == "pb_net":
+        f = str(args.get("filter", "") or "")
+        return "◈ net" + (f" {f}" if f else "")
+    if name == "pb_tamper":
+        return f"◈ tamper {args.get('kind', '?')} {str(args.get('match', ''))[:40]}"
+    if name == "pb_js":
+        s = str(args.get("script", ""))
+        return "◈ js " + (s if len(s) <= max_len - 5 else s[: max_len - 6] + "…")
+    if name == "pb_close":
+        return "◈ close the browser"
     if name == "view_image":
         return str(args.get("path", ""))
     if name == "draw_image":

@@ -232,6 +232,15 @@ def normalise_url(url: str) -> str:
     if not raw:
         raise BrowserError("no URL")
     if "://" not in raw:
+        # A scheme with no authority — ``javascript:alert(1)``, ``data:text/…``,
+        # ``file:/etc/passwd`` — must be refused, not turned into
+        # ``https://javascript:alert(1)``. The tell is a ``word:`` prefix whose
+        # colon is not followed by a digit: ``example.com:8080`` is a host and a
+        # port, ``javascript:alert`` is a scheme.
+        scheme = re.match(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):(?!\d)", raw)
+        if scheme and scheme.group(1).lower() not in ("http", "https"):
+            raise BrowserError(
+                f"only http(s) URLs are allowed, not {scheme.group(1).lower()}:")
         raw = "https://" + raw
     parsed = urllib.parse.urlsplit(raw)
     if parsed.scheme not in ("http", "https"):

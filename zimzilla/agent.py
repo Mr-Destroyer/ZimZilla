@@ -926,6 +926,13 @@ class Agent:
         #: already read, or every turn would re-send its own rce_exec history.
         #: Advanced by ``_rce_mark_seen`` after each rce_* tool result.
         self._rce_seq: int = 0
+        #: The same contract for the pentest browser's journal. The operator
+        #: clicks in the pane while the model is thinking, and the page fires
+        #: XHR nobody asked for in a tool call — none of that reaches the model
+        #: through a tool_result, so it is folded into the next prompt. Only
+        #: the part it has not already read, or every turn would re-send its
+        #: own pb_act history. Advanced by ``_browser_mark_seen``.
+        self._browser_seq: int = 0
         #: The real ``input_tokens`` the endpoint reported for the most recent
         #: call — i.e. the actual size of the prompt, measured rather than
         #: estimated. This is what the auto-compact threshold reads, and why it
@@ -1446,6 +1453,50 @@ class Agent:
         if manager.events:
             self._rce_seq = max(self._rce_seq, manager.events[-1].seq)
 
+    # ---- the shared pentest browser ---------------------------------------
+    def _browser_context(self) -> str:
+        """What happened in the pentest browser that the model has not seen.
+
+        The same problem the RCE pane has, one layer up. The operator clicks
+        and types in the pane while the model is thinking; the page fires XHR,
+        console errors and dialogs that no tool call produced. Without this the
+        model would keep working from the picture it took three rounds ago.
+
+        Read once per round, after the previous round's tool results are
+        recorded, and only the sequence numbers the model has not read. Its own
+        ``pb_*`` output arrives as a tool result and is filtered out here by
+        ``sources``, which is what keeps the prompt from carrying the same
+        bytes twice.
+        """
+        session = getattr(self.cfg, "_pentest_session", None)
+        if session is None:
+            return ""
+        try:
+            text, newest = session.context(
+                after=self._browser_seq,
+                sources={"operator", "page"},
+            )
+        except Exception:  # noqa: BLE001 - a broken browser must not break a turn
+            return ""
+        self._browser_seq = max(self._browser_seq, newest)
+        return text
+
+    def _browser_mark_seen(self) -> None:
+        """Record that the model has read the browser journal up to now.
+
+        Called after a ``pb_*`` tool result: that output is in the tool result
+        block, so re-sending it in the next round's context would be the same
+        bytes twice. The sequence is read off the session rather than off the
+        tool's meta so a call that failed mid-flight still advances it.
+        """
+        session = getattr(self.cfg, "_pentest_session", None)
+        if session is None:
+            return
+        try:
+            self._browser_seq = max(self._browser_seq, session.newest_seq())
+        except Exception:  # noqa: BLE001
+            return
+
     # ---- main loop --------------------------------------------------------
     def missing_credential(self) -> str:
         """The first-run message when this route has no credential, else ``""``.
@@ -1552,6 +1603,11 @@ class Agent:
         rce_text = self._rce_context()
         if rce_text:
             notice = f"{rce_text}\n\n{notice}" if notice else rce_text
+        # The pentest browser, on the same terms: what the operator did in the
+        # pane and what the page did on its own since the model last looked.
+        browser_text = self._browser_context()
+        if browser_text:
+            notice = f"{browser_text}\n\n{notice}" if notice else browser_text
         if notice:
             user_text = f"{notice}\n\n---\n\n{user_text}"
 
@@ -2188,6 +2244,11 @@ class Agent:
                 # it read here, before the next round folds in what is left.
                 if call.name.startswith("rce_"):
                     self._rce_mark_seen()
+                # Same rule for the pentest browser: a pb_* result is already
+                # in the block above, so only the operator's and the page's
+                # events are news.
+                if call.name.startswith("pb_"):
+                    self._browser_mark_seen()
 
             self.messages.append({"role": "user", "content": tool_results})
             # The operator may have typed into the RCE pane while this round
@@ -2200,6 +2261,13 @@ class Agent:
             if rce_note:
                 self.messages[-1]["content"].append(
                     {"type": "text", "text": rce_note})
+            # The operator may have clicked in the pentest pane while this
+            # round ran, and the page may have fired requests nobody asked
+            # for. Same shape, same reason.
+            browser_note = self._browser_context()
+            if browser_note:
+                self.messages[-1]["content"].append(
+                    {"type": "text", "text": browser_note})
             # Only the newest screenshots are worth re-sending on every round;
             # see `images.trim_images`. This runs after the results are stored,
             # so the current call's pictures are the ones kept.

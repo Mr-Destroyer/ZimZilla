@@ -170,8 +170,12 @@ async def test_filter(tmp: Path) -> None:
               blob[-300:])
         check("filter: another section is not",
               "/phish" not in blob and "OFFENSIVE" not in blob, blob[-300:])
+        # Derived, not hardcoded — the same reasoning as the total below. A
+        # literal here fails every time a command is added to the group.
+        _recon = next(len(cmds) for key, _l, _b, cmds in HELP_GROUPS
+                      if key == "recon")
         check("filter: the count is the section's",
-              "12 commands · 1 group" in blob, blob[:300])
+              f"{_recon} commands · 1 group" in blob, blob[:300])
 
         fresh()
         app._handle_command("/help all")
