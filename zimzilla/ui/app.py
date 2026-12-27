@@ -938,7 +938,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/zim-gemini", "switch upstream to Google Gemini (direct, free AI Studio tier)"),
         ("/zim-antseed", "switch upstream to AntSeed (local buyer, free peers)"),
         ("/protocol [auto|anthropic|openai]", "which wire protocol the endpoint speaks"),
-        ("/openai-endpoint <url> [model]", "talk Chat Completions to any OpenAI-compatible endpoint"),
+        ("/openai-endpoint <url> [model] [api-key]", "talk Chat Completions to any OpenAI-compatible endpoint"),
     ]),
     ("keys", "KEYS & CATALOGS", "store a key · see what it can reach", [
         ("/tokenharbour-api-setup <key>", "store your TokenHarbour API key"),
@@ -1521,6 +1521,11 @@ class ZimZillaApp(App):
         # asks the module that owns the credential, which is the only answer
         # that is true in both cases.
         key, has_credential = sources_mod.credential_state(cfg.base_url)
+        base = (cfg.base_url or "").rstrip("/")
+        fresh = (key is None and not cfg.api_key_present
+                 and (base == "https://logfare.ai/v1" or "logfare.ai" in base))
+        if fresh:
+            has_credential = False
         if has_credential:
             key_line = "present"
         else:
@@ -1528,7 +1533,12 @@ class ZimZillaApp(App):
             # The command, not just the word MISSING: the boot screen is the
             # first thing a new operator reads, and it is the one place a
             # "what do I type" answer costs nothing to give.
-            key_line = f"MISSING — {setup}" if setup else "MISSING"
+            if setup:
+                key_line = f"MISSING — {setup}"
+            elif key is None:
+                key_line = "MISSING — /zim-source or /openai-endpoint"
+            else:
+                key_line = "MISSING"
         checks: list[tuple[str, str, bool]] = [
             ("API KEY", key_line, has_credential),
             ("ENDPOINT", cfg.redacted_endpoint(), True),
@@ -7166,7 +7176,7 @@ class ZimZillaApp(App):
                 f"endpoint {self.cfg.base_url}  ·  protocol {self.agent.protocol}"
                 f"  ·  model {self.cfg.model}", ok=True)
             self._sys_line(
-                "  /openai-endpoint https://api.example.com/v1 <model>", ok=True)
+                "  /openai-endpoint https://api.example.com/v1 <model> [api-key]", ok=True)
             return
 
         url = parts[0].rstrip("/")
@@ -7175,14 +7185,14 @@ class ZimZillaApp(App):
                 f"not a URL: {url} — include http:// or https://", warn=True)
             return
         model = parts[1] if len(parts) > 1 else self.cfg.model
+        key = parts[2] if len(parts) > 2 else (self.cfg.auth_token or self.cfg.api_key)
 
         self.busy = True
         bar = self.query_one(StatusBar)
         bar.set_activity(f"probing {url}", busy=True)
         self._sys_line(f"probing {oa_mod.models_url(url)}…")
         try:
-            ok, detail = await asyncio.to_thread(
-                oa_mod.probe, url, self.cfg.auth_token or self.cfg.api_key)
+            ok, detail = await asyncio.to_thread(oa_mod.probe, url, key)
         finally:
             self.busy = False
             bar.set_activity("idle", busy=False)
@@ -7192,6 +7202,9 @@ class ZimZillaApp(App):
         self.cfg.base_url = url
         self.cfg.protocol = "openai"
         self.cfg.model = model
+        if len(parts) > 2:
+            self.cfg.auth_token = parts[2]
+            self.cfg.api_key = ""
         self.agent._client = None
         self.query_one(HeaderBar).set_model(self.cfg.display_model)
         self.query_one(StatusBar).model = self.cfg.display_model

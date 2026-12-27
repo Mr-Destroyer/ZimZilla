@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncContextManager, AsyncIterator, Awaitable, Callable
 
-from .config import Config, price_for
+from .config import DEFAULT_BASE_URL, Config, price_for
 from . import effort as effort_mod
 from . import images as images_mod
 from . import tools as tools_mod
@@ -1349,13 +1349,17 @@ class Agent:
             key, present = sources_mod.credential_state(self.cfg.base_url)
         except Exception:  # noqa: BLE001 - a hint must never block a turn
             return ""
+        base = (self.cfg.base_url or "").rstrip("/")
+        fresh = base == DEFAULT_BASE_URL.rstrip("/") or "logfare.ai" in base
+        if key is None and not self.cfg.api_key_present and fresh:
+            # A fresh install sitting on the default route has no key yet and
+            # no single setup command that fits — every upstream is a choice.
+            # Show the open-bench invitation instead of naming one provider.
+            return sources_mod.FIRST_RUN_MESSAGE
         if present:
             return ""
         setup = sources_mod.setup_command(key)
         if not setup:
-            # A known source with no setup command and no credential is a
-            # contradiction the modules should not produce; say nothing rather
-            # than invent a command that does not exist.
             return ""
         label = key or "this route"
         src = sources_mod.discover().get(key) if key else None

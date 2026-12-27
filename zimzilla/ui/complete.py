@@ -42,11 +42,6 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/discord-rpc", "show ZimZilla on your Discord profile"),
     ("/effort", "raise or lower how hard the model thinks: low | medium | high | off"),
     ("/theme", "switch palette: green | amber | cyan | system | any colour"),
-    ("/zim-logfare", "switch upstream to Logfare (direct, all models)"),
-    ("/logfare-api-setup", "use your own Logfare key (none ships)"),
-    ("/logfare-models", "fetch the live catalog; show what is up"),
-    ("/zim-tokenjuice", "switch upstream to Token Juice (direct, shared key)"),
-    ("/tokenjuice-api-setup", "your own tj_ key — or fall back to the shared one"),
     ("/zim-source", "show upstream sources and status"),
     ("/protocol", "which wire protocol the endpoint speaks"),
     ("/openai-endpoint", "talk Chat Completions to any OpenAI-compatible endpoint"),
@@ -58,7 +53,6 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/zim-numes", "switch upstream to Numes (hosted, free models only)"),
     ("/zim-crownllm", "switch upstream to CrowLLM (hosted, free models only)"),
     ("/zim-kenari", "switch upstream to Kenari (hosted, free models only)"),
-    ("/zim-tryflama", "switch upstream to TryFlama (direct, free models only)"),
     ("/zim-dashpacket", "switch upstream to Packet.ai Token Factory (direct)"),
     ("/zim-aihubmix", "switch upstream to AIHubMix (hosted, free models)"),
     ("/zim-beatapi", "switch upstream to BeatAPI (hosted, free models)"),
@@ -78,7 +72,6 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/zim-inferbase", "switch upstream to Inferbase (direct, free price band)"),
     ("/zim-sybil", "switch upstream to Sybil (direct, free until January 1)"),
     ("/zim-nousai", "switch upstream to Nousai (direct, free models)"),
-    ("/zim-flex", "switch upstream to the Flex playground (direct, no key, chat only)"),
     ("/zim-gemini", "switch upstream to Google Gemini (direct, free AI Studio tier)"),
     ("/zim-antseed", "switch upstream to AntSeed (local buyer, free peers)"),
     ("/tokenharbour-api-setup", "store your TokenHarbour API key"),
@@ -96,8 +89,6 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/crownllm-models", "the live catalog — only :free models"),
     ("/kenari-api-setup", "store your Kenari key — free models only"),
     ("/kenari-models", "the live catalog — pricing.free models"),
-    ("/tryflama-api-setup", "store your TryFlama key — free models only"),
-    ("/tryflama-models", "the live catalog — free ids, tools-capable first"),
     ("/dashpacket-api-setup", "store your Packet.ai key (hai_tf-)"),
     ("/dashpacket-models", "the live catalog — every model, tools-capable first"),
     ("/aihubmix-api-setup", "store your AIHubMix API key"),
@@ -124,7 +115,6 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/sybil-models", "the live catalog — every model, free during the preview"),
     ("/nousai-api-setup", "store your Nousai API key (nous-sk-)"),
     ("/nousai-models", "the live catalog — free models, Discord check-in"),
-    ("/flex-models", "the playground's twelve models and its three hard limits"),
     ("/antseed-models", "list AntSeed's free models, with the peer to pin"),
     ("/ldxhub-api-setup", "store your LDXHub API key (document jobs)"),
     ("/ldxhub-models", "LDXHub models/engines — pick the default per service"),
@@ -441,14 +431,14 @@ class CompletionPopup(VerticalScroll):
                     # set (AntSeed has no key at all). Offering all of them rather
                     # than just those three keeps the popup honest about what
                     # /models accepts.
-                    "models": ["logfare", "tokenjuice", "tokenharbour",
+                    "models": ["tokenharbour",
                                "openrouter", "unorouter", "unrestricted",
                                "respan", "numes", "crownllm", "kenari",
                                "antseed", "aihubmix",
                                "beatapi", "coarena", "iteracompute",
                                "infronai", "nvidia",
                                "moonmath", "wandb", "inferx", "inferbase",
-                               "flex", "tryflama", "dashpacket", "nousai"],
+                               "dashpacket", "nousai"],
                 }.get(parts[0].lower(), [])
                 if parts[0].lower() == "model":
                     # Offer whatever the active upstream actually serves, so

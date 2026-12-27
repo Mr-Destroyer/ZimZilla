@@ -15,23 +15,6 @@ Two local LiteLLM proxies front two different upstreams:
     iteracompute  :4002  →  api.iteracompute.com (OpenAI-only; free Qwen tier)
     infronai      :4003  →  llm.onerouter.pro  (OpenAI-only; free model tier)
 
-Logfare used to be the third. Its upstream serves Chat Completions itself, so
-the proxy is gone: ``https://logfare.ai/v1`` is the default route, reached
-directly with the same profile key (see ``LOGFARE_DIRECT``). ``:4001`` is still
-recognised so a profile written by an older install is migrated at launch
-rather than pointed at an address nothing answers.
-
-Token Juice has no proxy at all: its upstream serves Chat Completions, the
-harness speaks it, so the route is declared here and reached directly —
-``api.tokenjuice.ai/v1``, keyed by the same profile ``/zim-tokenjuice`` always
-read.
-
-Logfare is a full route, not just the starting point: the shipped profile makes
-a fresh clone run with no signup, and ``/zim-logfare`` switches back to it at
-any time. Its key is shared by every install, so heavy use can exhaust the
-upstream's daily request budget — that arrives as a 429 with a ``Retry-After``,
-which the harness reports rather than retrying.
-
 IteraCompute is OpenAI-compatible only, so its proxy is not optional: the
 upstream has no Messages endpoint at all. Its free tier is 30M tokens per UTC
 calendar month on one model, and ``/iteracompute-api-setup`` stores the key.
@@ -77,24 +60,13 @@ are read together, because neither is complete on its own. Its free plan is a
 anything above answers 402 — so ``free`` here is a published rate rather than an
 allowance; see :mod:`zimzilla.inferbase`.
 
-Flex (``eu.api.flex.ai``) is the odd one out, and the difference is worth
-stating plainly: its playground route is **unauthenticated**. There is no key to
-store, so its profile is a route record rather than a credential, and
-``/zim-flex`` needs no setup command. It is also a *playground* rather than an
-API — 10 messages, 2000 characters in the last one, no ``tool_calls``, and
-failures delivered as a 200 with an SSE error frame — so it is a chat route and
-not a route this harness's tool loop can drive. See :mod:`zimzilla.flex` and
-``openai_compat.PLAYGROUND_HOSTS``.
-
 The other upstreams (TokenHarbour, OpenRouter, UnoRouter, AIHubMix, BeatAPI,
 AntSeed) are remote or operator-started, and live in their own modules; this one
 is the local proxy plumbing and the selection record
 (``~/.zimzilla/current-source``).
 
 Nothing here echoes a key. Credentials live in each source's profile file, mode
-600. Logfare's ``packaging/logfare/source`` is a template, not a credential: it
-ships a placeholder so the shape of the file is visible, and the operator's own
-key goes in ``~/.zimzilla/logfare/source``.
+600.
 """
 
 from __future__ import annotations
@@ -121,7 +93,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 class Source:
     """One upstream: where to reach it, how to start it, what to call the model."""
 
-    key: str            # "logfare" | "tokenjuice" | "iteracompute"
+    key: str            # "nvidia" | "wandb" | "iteracompute"
     label: str          # human name, for the transcript
     port: int           # 0 for a source with no proxy
     profile: Path       # shell profile to source (holds the key; mode 600)
@@ -197,18 +169,6 @@ class DirectRoute:
         return self.models.get(alias, alias)
 
 
-#: Token Juice's route, declared rather than read from a proxy config.
-#:
-#: The upstream serves Chat Completions itself, so there is no LiteLLM hop to
-#: take the base URL from. The alias is kept because the profile written by an
-#: older install still names it, and because it is the stable half of the id:
-#: the upstream rotates the ``-1017`` snapshot suffix, and a switch re-reads the
-#: live catalog and replaces a retired name rather than 404ing on it.
-TOKENJUICE_DIRECT = DirectRoute(
-    base_url="https://api.tokenjuice.ai/v1",
-    models={"deepseek-v4.1-flash": "deepseek-ai/DeepSeek-V4.1-Flash-1017"},
-)
-
 #: NVIDIA NIM's route, declared rather than read from a proxy config.
 #:
 #: ``integrate.api.nvidia.com/v1`` speaks Chat Completions itself, so — like
@@ -218,28 +178,12 @@ TOKENJUICE_DIRECT = DirectRoute(
 #: there is no proxy name to translate. See :mod:`zimzilla.nvidia`.
 NVIDIA_DIRECT = DirectRoute(base_url="https://integrate.api.nvidia.com/v1")
 
-#: TryFlama's route, declared rather than read from a proxy config.
-#:
-#: ``ai.tryflama.com/v1`` speaks Chat Completions itself, so — like Token Juice
-#: and NVIDIA — there is no LiteLLM hop and nothing to start. The alias map is
-#: empty on purpose: the catalogue's ids are already the ids that go on the
-#: wire (``deepseek-v4.1-flash-free``, ``gemma-4-26b-a4b-it:free``), so there is
-#: no proxy name to translate.
-#:
-#: Chat Completions rather than Messages is a measurement, not a preference:
-#: the same tool-using request answered ``finish_reason: "tool_calls"`` with a
-#: parsed ``function.arguments`` on ``/v1/chat/completions``, while
-#: ``/v1/messages`` answered 200 with prose saying it had no tools. The
-#: Anthropic-shaped surface exists here and does not carry tools, so the route
-#: this harness drives is the OpenAI one. See :mod:`zimzilla.tryflama`.
-TRYFLAMA_DIRECT = DirectRoute(base_url="https://ai.tryflama.com/v1")
-
 #: Packet.ai Token Factory's route, declared rather than read from a proxy
 #: config.
 #:
 #: ``api.packet.ai/v1`` speaks Chat Completions itself, so — like Token Juice,
-#: NVIDIA and TryFlama — there is no LiteLLM hop and nothing to start. The alias
-#: map is empty on purpose: the catalogue's ids are already the ids that go on
+#: NVIDIA — there is no LiteLLM hop and nothing to start. The alias map is
+#: empty on purpose: the catalogue's ids are already the ids that go on
 #: the wire (``deepseek-ai-deepseek-v4-1-flash-1017``,
 #: ``qwen-qwen2-5-1-5b-instruct``), so there is no proxy name to translate.
 #:
@@ -294,41 +238,6 @@ INFERX_DIRECT = DirectRoute(base_url="https://model.inferx.net/endpoints/v1")
 #: gateway rather than needing translation here. See
 #: :mod:`zimzilla.inferbase`.
 INFERBASE_DIRECT = DirectRoute(base_url="https://api.inferbase.ai/v1")
-
-#: Flex's playground route, declared rather than read from a proxy config.
-#:
-#: ``eu.api.flex.ai/api/playground/chat`` speaks Chat Completions itself, so —
-#: like Token Juice, NVIDIA, wandb, InferX and Inferbase — there is no LiteLLM
-#: hop and nothing to start. Two things make it different from every other
-#: route in this table:
-#:
-#: * **It needs no credential.** The route is unauthenticated, so the profile
-#:   below is a route record and ``/zim-flex`` has no setup command to name.
-#: * **The URL is the endpoint, not a base.** There is no ``/v1`` to append to,
-#:   which is why ``openai_compat.chat_completions_url`` returns it untouched
-#:   for this host rather than building ``…/chat/v1/chat/completions``.
-#:
-#: The alias map is empty: the playground's ids are already the ids that go on
-#: the wire (``DeepSeek-V4-Flash-0731``, ``gpt-oss-20b``, …). See
-#: :mod:`zimzilla.flex`.
-FLEX_DIRECT = DirectRoute(base_url="https://eu.api.flex.ai/api/playground/chat")
-
-#: Logfare's route, declared rather than read from a proxy config.
-#:
-#: ``https://logfare.ai/v1`` serves Chat Completions itself, so the bundled
-#: LiteLLM proxy is no longer part of the route: the harness sends the same
-#: bearer token straight upstream. The alias map keeps the haiku names Claude
-#: Code probes with pointed at a model Logfare actually serves, because the
-#: upstream does not know those names. Catalog ids (``deepseek-v4.1-flash``,
-#: ``qwen-3.8-27b``, …) pass through unchanged.
-LOGFARE_DIRECT = DirectRoute(
-    base_url="https://logfare.ai/v1",
-    models={
-        "claude-3-5-haiku-latest": "deepseek-v4.1-flash",
-        "claude-3-5-haiku": "deepseek-v4.1-flash",
-        "claude-haiku-4-5-20251001": "deepseek-v4.1-flash",
-    },
-)
 
 #: Gemini's route, declared rather than read from a proxy config.
 #:
@@ -393,23 +302,19 @@ DEEPAI_DIRECT = DirectRoute(
 #: Sources with no proxy at all. Their credential profile is the only file that
 #: has to exist; service and config are absent by design, and ``direct`` says
 #: where they go.
-DIRECT_ONLY: frozenset[str] = frozenset({"logfare", "tokenjuice", "nvidia", "wandb",
-                                         "inferx", "inferbase", "flex", "gemini",
-                                         "deepai", "tryflama", "dashpacket", "sybil",
+DIRECT_ONLY: frozenset[str] = frozenset({"nvidia", "wandb",
+                                         "inferx", "inferbase", "gemini",
+                                         "deepai", "dashpacket", "sybil",
                                          "nousai"})
 
 #: Declared routes for the direct-only sources, keyed like ``MODELS_BY_KEY``.
 DECLARED_ROUTES: dict[str, DirectRoute] = {
-    "logfare": LOGFARE_DIRECT,
-    "tokenjuice": TOKENJUICE_DIRECT,
     "nvidia": NVIDIA_DIRECT,
     "wandb": WANDB_DIRECT,
     "inferx": INFERX_DIRECT,
     "inferbase": INFERBASE_DIRECT,
-    "flex": FLEX_DIRECT,
     "gemini": GEMINI_DIRECT,
     "deepai": DEEPAI_DIRECT,
-    "tryflama": TRYFLAMA_DIRECT,
     "dashpacket": DASHPACKET_DIRECT,
     "sybil": SYBIL_DIRECT,
     "nousai": NOUSAI_DIRECT,
@@ -519,15 +424,7 @@ def _host_of(url: str) -> str:
 # remembered selection of it is refused by `current_key` — so a stale
 # `current-source` cannot drag a session back onto it.
 #
-# Logfare is deliberately NOT parked. It is the default route and `/zim-logfare`
-# has to be somewhere the operator can come back to, even before a key is set —
-# the catalog is public, so the route can answer "what is up" with no credential
-# at all. Its budget is per account and exhausting it answers 429 with a
-# Retry-After; that is a runtime condition to report, not a reason to hide the
-# route.
-#
-# Nothing is parked right now. Token Juice was the only entry, and it is a
-# working direct route again; the mechanism is kept because parking is how a
+# Nothing is parked right now. The mechanism is kept because parking is how a
 # route is turned off without also hiding that it exists.
 UNDER_CONSTRUCTION: dict[str, str] = {}
 
@@ -537,9 +434,9 @@ UNDER_CONSTRUCTION: dict[str, str] = {}
 # finished). The real list comes from the upstream's own status API; see
 # models_for().
 #
-# This is a snapshot, so it rots: it was fourteen models, ten of which Logfare
+# This is a snapshot, so it rots: it was fourteen models, ten of which were
 # retired upstream, and /model kept offering them long after every request for
-# them 404'd. Treat it as a starting point that /logfare-models corrects, not as
+# them 404'd. Treat it as a starting point that /model corrects, not as
 # the truth. Anything not in the live catalog returns "Model not found" (404) at
 # request time.
 #
@@ -547,30 +444,6 @@ UNDER_CONSTRUCTION: dict[str, str] = {}
 # cold cache offers everything the proxy can route. The proxy config carries a
 # wildcard, so a model added upstream works here even before this tuple learns
 # about it — the tuple only decides what the picker shows before the fetch.
-#
-# Logfare's catalog also lists image/TTS/STT models (flux-*, sdxl-lightning,
-# whisper-large-v3-turbo, aura-2-en, nova-3, phoenix-1.0, lucid-origin); they
-# reject chat completions, so they are omitted here.
-LOGFARE_MODELS: tuple[str, ...] = (
-    "deepseek-v4.1-flash",
-    "deepseek-v4-pro-0813",
-    "gemma-4-26b",
-    "glm-5.3",
-    "glm-5.3-flash",
-    "kimi-k2.6",
-    "claude-haiku-5-5",
-    "logfare/auto",
-    "qwen-3.8-27b",
-)
-
-#: Token Juice's whole catalog is one model, and it is reached directly, so the
-#: entry is the id the upstream itself serves — snapshot suffix included,
-#: because that is what goes on the wire. It publishes no status API; a switch
-#: probes the Models route and ``models_for`` prefers what that found.
-TOKENJUICE_MODELS: tuple[str, ...] = (
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-)
-
 #: IteraCompute's declared fallback. Its real catalog is fetched from the public
 #: Models endpoint (see ``iteracompute.py``); this is what ``/model`` shows
 #: before that fetch. The free model is the only one an account can use without
@@ -708,23 +581,6 @@ INFERBASE_MODELS: tuple[str, ...] = (
 #: this table this one is **not a fallback**: the playground has no Models route
 #: (``/api/playground/models`` answers 404, and ``/v1/models`` is the
 #: authenticated API's), so there is nothing to fetch and this is the catalog.
-#: ``PaddleOCR-VL`` is listed because the picker lists it; ``flex.Model.chat``
-#: filters it out of the picker, since it is an OCR model and not a chat one.
-FLEX_MODELS: tuple[str, ...] = (
-    "DeepSeek-V4-Flash-0731",
-    "gpt-oss-20b",
-    "Qwen3.5-9B",
-    "GLM-4.5-Air-FP8",
-    "Qwen3-Coder-30B-A3B-Instruct-FP8",
-    "Qwen3.6-35B-A3B-FP8",
-    "Qwen3-30B-A3B-Thinking-2507-FP8",
-    "gemma-4-26B-A4B-it",
-    "gemma-4-31b-it",
-    "Meta-Llama-3.1-8B-Instruct-FP8",
-    "Mistral-Nemo-Instruct-2407-FP8",
-    "PaddleOCR-VL",
-)
-
 #: Zro's declared fallback. Its real catalog is fetched from the public
 #: ``/models`` route (see ``moonmath.py``); this is what ``/model`` shows before
 #: that fetch. The catalog carried three chat models when this was written, and
@@ -802,23 +658,6 @@ DEEPAI_MODELS: tuple[str, ...] = (
 
 #: TryFlama's declared fallback — the free ids, best first. The live catalogue
 #: is authoritative and replaces this as soon as the switch or a warm-up runs;
-#: this is what a cold cache offers. Re-measured on 2026-12-01: five of the ids
-#: that used to be here had been delisted, and the two ``Unlimited`` deepseek
-#: ids — which carry no "free" in the id at all — had become the best of the
-#: free tier. Keep this in step with ``tryflama.FREE_FALLBACK``; the test suite
-#: asserts the two are equal.
-TRYFLAMA_MODELS: tuple[str, ...] = (
-    "deepseek-v4.1-flash-1017",
-    "deepseek-v4-pro",
-    "nemotron-3.5-lightning:free",
-    "particle-1:free",
-    "ernie-5.5-flash-preview:free",
-    "nemotron-3-ultra-550b-a55b:free",
-    "nemotron-3-nano-omni-30b-a3b-reasoning:free",
-    "glm-5.3-flash",
-    "gpt-oss-120b",
-)
-
 #: Packet.ai Token Factory's declared fallback — the chat ids, best first. The
 #: live catalogue is authoritative and replaces this as soon as the switch or a
 #: warm-up runs; this is what a cold cache offers, and it is ordered by window
@@ -968,8 +807,6 @@ NOUSAI_MODELS: tuple[str, ...] = (
 )
 
 MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
-    "logfare": LOGFARE_MODELS,
-    "tokenjuice": TOKENJUICE_MODELS,
     "iteracompute": ITERACOMPUTE_MODELS,
     "infronai": INFRONAI_MODELS,
     "nvidia": NVIDIA_MODELS,
@@ -978,9 +815,7 @@ MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "wandb": WANDB_MODELS,
     "inferx": INFERX_MODELS,
     "inferbase": INFERBASE_MODELS,
-    "flex": FLEX_MODELS,
     "deepai": DEEPAI_MODELS,
-    "tryflama": TRYFLAMA_MODELS,
     "dashpacket": DASHPACKET_MODELS,
     "sybil": SYBIL_MODELS,
     "nousai": NOUSAI_MODELS,
@@ -995,10 +830,7 @@ def catalog_for(base_url: str):
     Never fetches: this is the cache, and a cold cache is ``None`` — /model runs
     on the UI thread and must not block on the network.
     """
-    if active_key(base_url) != "logfare":
-        return None
-    from . import logfare as lf_mod
-    return lf_mod.cached_models()
+    return None
 
 
 def models_for(base_url: str) -> tuple[str, ...] | None:
@@ -1032,14 +864,6 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
         from . import nvidia as nv_mod
         cached = nv_mod.cached_ids()
         return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
-    if key == "logfare":
-        # Logfare has its own catalog module, and that is the list /model must
-        # offer: it is filtered to chat-capable models and carries health. The
-        # generic direct-only branch below would read the Models route cache
-        # instead, which is cold until a switch probes it.
-        from . import logfare as lf_mod
-        cached = lf_mod.cached_ids()
-        return tuple(cached) if cached else None
     if key == "moonmath":
         # Fetched from the gateway's public catalog. The declared fallback is
         # better than the default registry's list here — it is the documented
@@ -1091,17 +915,6 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
         from . import gemini as gm_mod
         cached = gm_mod.cached_ids()
         return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
-    if key == "flex":
-        # Checked before the generic DIRECT_ONLY branch, and for a reason that
-        # is the opposite of Inferbase's: this source has no Models route to
-        # probe at all, so the generic branch would read a probe cache that can
-        # never be filled and fall back to the declared list anyway. Reading the
-        # module directly says where the list comes from — a constant, not a
-        # fetch — and keeps `PaddleOCR-VL` out of the picker, which the raw
-        # declared tuple would put there.
-        from . import flex as flex_mod
-        cached = flex_mod.cached_ids()
-        return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
     if key in DIRECT_ONLY:
         # Declared, not fetched — but a switch probes the Models route, and what
         # the upstream actually answered is better than the declared fallback.
@@ -1111,15 +924,6 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
         if key == "deepai":
             from . import deepcode as deepai_mod
             cached = deepai_mod.cached_ids()
-            return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
-        if key == "tryflama":
-            # Same shape as DeepAI's, one reason over: the catalogue is
-            # key-gated, so the generic probe (which sends no credential) would
-            # answer 401 and warm nothing. The module's own cache is filled by
-            # the switch and by /tryflama-models, and it is filtered to the
-            # free, tools-capable ids — which is what `/model` must offer.
-            from . import tryflama as tf_mod
-            cached = tf_mod.cached_ids()
             return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
         if key == "dashpacket":
             # Same shape again: the catalogue is key-gated (403 with no
@@ -1278,9 +1082,6 @@ def catalog_models(key: str) -> list | None:
     if key == "inferbase":
         from . import inferbase as ib_mod
         return ib_mod.cached_models()
-    if key == "flex":
-        from . import flex as flex_mod
-        return flex_mod.cached_models()
     if key == "gemini":
         from . import gemini as gm_mod
         return gm_mod.cached_models()
@@ -1290,9 +1091,6 @@ def catalog_models(key: str) -> list | None:
     if key == "coarena":
         from . import coarena as co_mod
         return co_mod.cached_models()
-    if key == "tryflama":
-        from . import tryflama as tf_mod
-        return tf_mod.cached_models()
     if key == "dashpacket":
         from . import dashpacket as dp_mod
         return dp_mod.cached_models()
@@ -1408,12 +1206,6 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
     if key == "kenari":
         if not catalog_models(key):
             return (0.0, 0.0)
-    if key == "flex":
-        # The playground is unauthenticated, so there is no account to bill and
-        # no key to meter. (0, 0) is the true answer warm or cold — and unlike
-        # the three branches above, this one is not about a cold cache: the
-        # catalog is a constant, so it is never cold.
-        return (0.0, 0.0)
     if key == "gemini":
         # The catalog publishes no price, and most listed ids are not free.
         # A cold cache answers zero for the free default; a warm cache answers
@@ -1433,20 +1225,6 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
         # would fall through to the estimate table, which has never heard of
         # these ids, and bill a free model at DEFAULT_PRICE ($1/$3).
         return (0.0, 0.0)
-    if key == "tryflama":
-        # The Chat Completions catalogue publishes no price at all — there is no
-        # ``pricing`` object on any entry — but the *site* catalogue does, and
-        # `fetch_models` annotates every entry with it. So a free id is (0, 0)
-        # warm or cold, and a paid id answers its published rate once the price
-        # map is warm. A cold cache must not fall through to the estimate table
-        # either: the default model is a free one, and billing it at
-        # DEFAULT_PRICE ($1/$3) is the exact discrepancy this function exists to
-        # prevent.
-        cached = catalog_models(key)
-        if not cached:
-            return (0.0, 0.0)
-        from . import tryflama as tf_mod
-        return tf_mod.price_for(model, cached)
     if key == "dashpacket":
         # The catalogue publishes no price at all — there is no rate on any
         # entry — and the provider's own page says Token Factory is free at
@@ -1536,10 +1314,6 @@ def message_cap_for(base_url: str) -> int | None:
     message count, and a caller that treated "no answer" as a number would
     compact a healthy session for no reason.
     """
-    key = active_key(base_url)
-    if key == "flex":
-        from . import flex as flex_mod
-        return flex_mod.MAX_MESSAGES
     return None
 
 
@@ -1557,10 +1331,6 @@ def message_chars_for(base_url: str) -> int | None:
     caller that treated "no answer" as a number would truncate a healthy
     prompt.
     """
-    key = active_key(base_url)
-    if key == "flex":
-        from . import flex as flex_mod
-        return flex_mod.MAX_MESSAGE_CHARS
     return None
 
 
@@ -1602,14 +1372,6 @@ def _first(paths: list[Path]) -> Path | None:
 
 
 def _service_candidates(key: str) -> list[Path]:
-    if key == "logfare":
-        # Retired: Logfare is direct-only now (see DECLARED_ROUTES). The paths
-        # are still listed so an older install's files can be found and ignored
-        # deliberately, rather than being mistaken for a route that still works.
-        return [
-            ZIMZILLA_HOME / "logfare" / "start-litellm.sh",
-            DEFAULT_ROOT / "packaging" / "logfare" / "start-litellm.sh",
-        ]
     if key == "iteracompute":
         return [
             ZIMZILLA_HOME / "iteracompute" / "start-litellm.sh",
@@ -1620,20 +1382,10 @@ def _service_candidates(key: str) -> list[Path]:
             ZIMZILLA_HOME / "infronai" / "start-litellm.sh",
             DEFAULT_ROOT / "packaging" / "infronai" / "start-litellm.sh",
         ]
-    # Token Juice has no proxy, so there is no manager to find. A copy left in
-    # ~/.zimzilla by an older install is deliberately ignored rather than
-    # started: the direct route is the only one that exists now.
     return []
 
 
 def _config_candidates(key: str) -> list[Path]:
-    if key == "logfare":
-        # Same as _service_candidates: kept for recognition of an older
-        # install, ignored by _build because Logfare is direct-only.
-        return [
-            ZIMZILLA_HOME / "logfare" / "litellm-config.yaml",
-            DEFAULT_ROOT / "packaging" / "logfare" / "litellm-config.yaml",
-        ]
     if key == "iteracompute":
         return [
             ZIMZILLA_HOME / "iteracompute" / "litellm-config.yaml",
@@ -1644,17 +1396,10 @@ def _config_candidates(key: str) -> list[Path]:
             ZIMZILLA_HOME / "infronai" / "litellm-config.yaml",
             DEFAULT_ROOT / "packaging" / "infronai" / "litellm-config.yaml",
         ]
-    # Same reasoning as _service_candidates: Token Juice's route is declared in
-    # DECLARED_ROUTES, not read from a proxy config.
     return []
 
 
 def _profile_candidates(key: str) -> list[Path]:
-    if key == "logfare":
-        return [
-            ZIMZILLA_HOME / "logfare" / "source",
-            DEFAULT_ROOT / "packaging" / "logfare" / "source",
-        ]
     if key == "iteracompute":
         # No shipped profile: the key is the operator's own. setup.sh writes it
         # when $ANTHROPIC_AUTH_TOKEN is set, and /iteracompute-api-setup writes
@@ -1707,14 +1452,6 @@ def _profile_candidates(key: str) -> list[Path]:
         return [
             ZIMZILLA_HOME / "gemini" / "source",
         ]
-    if key == "tryflama":
-        # No credential ships, and none could: a TryFlama key is the operator's
-        # own. Until /tryflama-api-setup writes this file the source is not
-        # discovered, which is what makes /zim-tryflama name the setup command
-        # instead of failing at request time.
-        return [
-            ZIMZILLA_HOME / "tryflama" / "source",
-        ]
     if key == "dashpacket":
         # No credential ships, and none could: a Packet.ai key is the
         # operator's own. Until /dashpacket-api-setup writes this file the
@@ -1739,25 +1476,7 @@ def _profile_candidates(key: str) -> list[Path]:
         return [
             ZIMZILLA_HOME / "nousai" / "source",
         ]
-    if key == "flex":
-        # The one source whose profile is NOT a credential: the playground
-        # authenticates nothing, so this file records the route and the model.
-        # It ships in the tree, which is what makes /zim-flex work on a fresh
-        # clone with no setup step — and the operator's own copy wins, so a
-        # model pinned with /model survives a reinstall.
-        return [
-            ZIMZILLA_HOME / "flex" / "source",
-            DEFAULT_ROOT / "packaging" / "flex" / "source",
-        ]
-    return [
-        ZIMZILLA_HOME / "tokenjuice" / "source",
-        DEFAULT_HOME / "claude-source" / "deepseek-claude",
-        # The shared key, last. A personal profile or the older home layout
-        # always wins, so a shipped key can be replaced locally without a
-        # repository change — and every install gets a working route with no
-        # signup.
-        DEFAULT_ROOT / "packaging" / "tokenjuice" / "source",
-    ]
+    return []
 
 
 def _build(key: str, label: str, port: int, model: str) -> Source | None:
@@ -1788,23 +1507,12 @@ def _build(key: str, label: str, port: int, model: str) -> Source | None:
 def discover() -> dict[str, Source]:
     """Every source this machine can switch to, keyed by name.
 
-    A direct-only source (Logfare, Token Juice, NVIDIA) is present when its
-    profile is. A proxy route is present only when its profile, service and
-    config are all there — none of the bundled proxies is the default any more,
-    so this is the bring-your-own-proxy case.
+    A direct-only source (NVIDIA, wandb) is present when its profile is.
+    A proxy route is present only when its profile, service and config are
+    all there — none of the bundled proxies is the default any more, so this
+    is the bring-your-own-proxy case.
     """
     found: dict[str, Source] = {}
-    # Direct now: the upstream serves Chat Completions itself, so the profile is
-    # the whole install and the retired :4001 proxy files are ignored.
-    logfare = _build("logfare", "Logfare", 4001, "deepseek-v4.1-flash")
-    if logfare:
-        found["logfare"] = logfare
-    # No proxy and no port: the profile is the whole install, and its absence
-    # means "no key", which is a route that cannot answer rather than one that
-    # is broken.
-    tokenjuice = _build("tokenjuice", "Token Juice", 0, "deepseek-v4.1-flash")
-    if tokenjuice:
-        found["tokenjuice"] = tokenjuice
     # The service and config ship in the tree, so this is discovered on every
     # install; only the profile is the operator's, and without it the source is
     # not offered rather than offered and broken at switch time.
@@ -1842,13 +1550,6 @@ def discover() -> dict[str, Source]:
     inferbase = _build("inferbase", "Inferbase", 0, "auto")
     if inferbase:
         found["inferbase"] = inferbase
-    # And Flex, which is the one source discovered from a profile that carries
-    # no credential. Its profile ships in the tree, so this is present on every
-    # install — which is the point: the route needs no key, so there is nothing
-    # for the operator to set up before it works.
-    flex = _build("flex", "Flex playground", 0, "DeepSeek-V4-Flash-0731")
-    if flex:
-        found["flex"] = flex
     # And Gemini: direct-only, and — like InferX and unlike NVIDIA — its catalog
     # is key-gated, so without a profile there is nothing to list and the route
     # is absent until /gemini-api-setup has run.
@@ -1861,16 +1562,9 @@ def discover() -> dict[str, Source]:
     deepai = _build("deepai", "DeepAI Code", 0, "deepai/glm-5.3-flash")
     if deepai:
         found["deepai"] = deepai
-    # And TryFlama: direct-only, and — like InferX and Gemini — its catalogue is
-    # key-gated, so without a profile there is nothing to list and the route is
-    # absent until /tryflama-api-setup has run.
-    tryflama = _build("tryflama", "TryFlama", 0, "deepseek-v4.1-flash-1017")
-    if tryflama:
-        found["tryflama"] = tryflama
-    # And Packet.ai Token Factory: direct-only, and — like InferX, Gemini and
-    # TryFlama — its catalogue is key-gated, so without a profile there is
-    # nothing to list and the route is absent until /dashpacket-api-setup has
-    # run.
+    # And Packet.ai Token Factory: direct-only, and — like InferX, Gemini —
+    # its catalogue is key-gated, so without a profile there is nothing to list
+    # and the route is absent until /dashpacket-api-setup has run.
     dashpacket = _build("dashpacket", "Packet.ai", 0,
                         "deepseek-ai-deepseek-v4-1-flash-1017")
     if dashpacket:
@@ -1929,9 +1623,8 @@ def switchable(exclude: str | None = None) -> list[str]:
                 "moonmath",
                 "coarena",
                 "infronai",
-                "iteracompute", "antseed", "nvidia", "tokenjuice", "logfare",
-                "wandb", "inferx", "inferbase", "flex", "tryflama",
-                "dashpacket", "sybil"):
+                "iteracompute", "antseed", "nvidia", "wandb", "inferx",
+                "inferbase", "dashpacket", "sybil"):
         if key == exclude or key in UNDER_CONSTRUCTION:
             continue
         if key in found:
@@ -1942,11 +1635,6 @@ def switchable(exclude: str | None = None) -> list[str]:
                 from . import antseed as as_mod
                 if as_mod.reachable():
                     out.append(key)
-                continue
-            if key == "logfare":
-                # Always available: the shipped profile makes it work on a
-                # fresh clone, and its own 429 is why `exclude` exists.
-                out.append(key)
                 continue
             if key in BUILTIN_KEYS:
                 mod = _gateway_module(key)
@@ -1966,14 +1654,36 @@ def switchable(exclude: str | None = None) -> list[str]:
 SETUP_COMMANDS: dict[str, str] = {
     "crownllm": "/crownllm-api-key <key>",
     "deepai": "/deepai-api-setup <key>",
-    "flex": "",          # no credential exists — see NO_KEY_SOURCES
     "antseed": "",       # a local buyer, no credential either
 }
 
 #: Sources that answer with no credential at all. A first-run message must not
 #: tell the operator to set a key for one of these: there is no key to set, and
 #: the route already works.
-NO_KEY_SOURCES: frozenset[str] = frozenset({"flex", "antseed"})
+NO_KEY_SOURCES: frozenset[str] = frozenset({"antseed"})
+
+#: Upstreams removed from the shelf. They keep no setup command so no first-run
+#: or error path can send an operator to a slash command that no longer exists.
+RETIRED_SOURCES: frozenset[str] = frozenset(
+    {"logfare", "tokenjuice", "flex", "tryflama"})
+
+
+#: The first-run invitation a fresh install shows where a key would go.
+#: Written to read like an open bench rather than a wall: the harness is not
+#: tied to one provider, and the two favourites are the ones zim reaches for
+#: first.  Kept here so the CLI banner, the boot screen and the first turn all
+#: say the same thing instead of drifting into three different versions.
+FIRST_RUN_MESSAGE = (
+    "ZimZilla is a harness — an open bench where any mind you trust can be "
+    "wired in.\n"
+    "\n"
+    "Bring your own upstream with:\n"
+    "  /openai-endpoint <base-url> <model-name> <api-key>\n"
+    "\n"
+    "Zim gathered a few remarkable upstreams for you — /zim-source lays them "
+    "out on the shelf.\n"
+    "Personal favourites: /zim-nvidia and /zim-wandb."
+)
 
 
 def setup_command(key: str | None) -> str:
@@ -1984,7 +1694,7 @@ def setup_command(key: str | None) -> str:
     ``--base-url`` has no setup command here, and inventing one would send the
     operator to a command that does not exist.
     """
-    if not key or key in NO_KEY_SOURCES:
+    if not key or key in NO_KEY_SOURCES or key in RETIRED_SOURCES:
         return ""
     if key in SETUP_COMMANDS:
         return SETUP_COMMANDS[key]
@@ -2002,12 +1712,10 @@ def setup_command(key: str | None) -> str:
 #:
 #: It is a preference, not a filter: a source not named here is still chosen
 #: when it is the only one with a key, and an explicit ``current-source``
-#: always beats the whole list. Logfare is last on purpose — it is the fallback
-#: that always exists, so it should never win over a key the operator actually
-#: set.
+#: always beats the whole list. NVIDIA and wandb are zim's personal favorites
+#: — they lead the list, so a machine with either key opens on them first.
 LAUNCH_ORDER: tuple[str, ...] = (
     "nvidia",
-    "tryflama",
     "deepai",
     "kenari",
     "gemini",
@@ -2030,8 +1738,6 @@ LAUNCH_ORDER: tuple[str, ...] = (
     "tokenharbour",
     "iteracompute",
     "infronai",
-    "tokenjuice",
-    "logfare",
 )
 
 
@@ -2091,11 +1797,6 @@ def _has_credential(key: str) -> bool:
     """
     if key in NO_KEY_SOURCES:
         return True
-    if key == "tokenjuice":
-        try:
-            return bool(tokenjuice_status().origin)
-        except Exception:  # noqa: BLE001 - a broken profile is "no credential"
-            return False
     mod = _credential_module(key)
     if mod is not None:
         try:
@@ -2116,11 +1817,10 @@ def credential_state(base_url: str) -> tuple[str | None, bool]:
 
     The question a first turn asks before it spends a request: is there
     anything to authenticate with? ``cfg.api_key_present`` answers it for the
-    *environment*, which is not the same thing — a key stored by
-    ``/logfare-api-setup`` lives in a profile the launcher sources, so a session
-    started without the launcher has none in the environment while the route is
-    perfectly set up. Asking the source's own module is what makes the answer
-    true in both cases.
+    *environment*, which is not the same thing — a key stored by a setup command
+    lives in a profile the launcher sources, so a session started without the
+    launcher has none in the environment while the route is perfectly set up.
+    Asking the source's own module is what makes the answer true in both cases.
 
     An endpoint that is not a known source is reported as ``(None, True)``: a
     custom ``--base-url`` may well need no credential, and refusing to send the
@@ -2132,13 +1832,6 @@ def credential_state(base_url: str) -> tuple[str | None, bool]:
         return None, True
     if key in NO_KEY_SOURCES:
         return key, True
-    if key == "tokenjuice":
-        # Its own reader, because the shared key in the tree is a real
-        # credential and `has_key` is not the call this module exposes.
-        try:
-            return key, bool(tokenjuice_status().origin)
-        except Exception:  # noqa: BLE001 - a broken profile is "no credential"
-            return key, False
     mod = _credential_module(key)
     if mod is None:
         # A local proxy with no gateway module: the profile is the credential,
@@ -2171,11 +1864,10 @@ def _credential_module(key: str):
     from . import deepcode as deepai_mod
     from . import infronai as inf_mod
     from . import iteracompute as ic_mod
-    from . import logfare as lf_mod
     from . import nvidia as nv_mod
     from . import nousai as ns_mod
     return {
-        "logfare": lf_mod, "nvidia": nv_mod, "deepai": deepai_mod,
+        "nvidia": nv_mod, "deepai": deepai_mod,
         "iteracompute": ic_mod, "infronai": inf_mod, "nousai": ns_mod,
         **_gateway_module_map(),
     }.get(key)
@@ -2193,7 +1885,6 @@ def _gateway_module_map() -> dict:
     from . import coarena as co_mod
     from . import crownllm as cl_mod
     from . import dashpacket as dp_mod
-    from . import flex as flex_mod
     from . import gemini as gm_mod
     from . import inferbase as ib_mod
     from . import inferx as ix_mod
@@ -2205,7 +1896,6 @@ def _gateway_module_map() -> dict:
     from . import respan as rp_mod
     from . import tokenharbour as th_mod
     from . import sybil as sb_mod
-    from . import tryflama as tf_mod
     from . import unorouter as uno_mod
     from . import unrestricted as unr_mod
     from . import wandb as wb_mod
@@ -2214,9 +1904,9 @@ def _gateway_module_map() -> dict:
         "beatapi": bp_mod, "tokenharbour": th_mod, "moonmath": mm_mod,
         "coarena": co_mod,
         "wandb": wb_mod, "inferx": ix_mod, "inferbase": ib_mod,
-        "flex": flex_mod, "gemini": gm_mod, "unrestricted": unr_mod,
+        "gemini": gm_mod, "unrestricted": unr_mod,
         "respan": rp_mod, "numes": nm_mod, "crownllm": cl_mod,
-        "kenari": kn_mod, "sybil": sb_mod, "tryflama": tf_mod,
+        "kenari": kn_mod, "sybil": sb_mod,
         "dashpacket": dp_mod, "nousai": ns_mod,
     }
 
@@ -2292,9 +1982,9 @@ def _state_file() -> Path:
 #: selection time would lose the choice every time the proxy was down.
 BUILTIN_KEYS = frozenset({"tokenharbour", "openrouter", "unorouter", "antseed",
                           "aihubmix", "beatapi", "moonmath", "coarena", "wandb",
-                          "inferx", "inferbase", "flex", "unrestricted",
+                          "inferx", "inferbase", "unrestricted",
                           "respan", "numes", "crownllm", "kenari",
-                          "tryflama", "dashpacket"})
+                          "dashpacket"})
 
 
 def current_key() -> str | None:
@@ -2346,7 +2036,6 @@ def active_key(base_url: str) -> str | None:
     from . import antseed as as_mod
     from . import beatapi as bp_mod
     from . import coarena as co_mod
-    from . import flex as flex_mod
     from . import gemini as gm_mod
     from . import inferbase as ib_mod
     from . import inferx as ix_mod
@@ -2365,7 +2054,6 @@ def active_key(base_url: str) -> str | None:
     from . import nousai as ns_mod
     from . import kenari as kn_mod
     from . import deepcode as deepai_mod
-    from . import tryflama as tf_mod
     from . import dashpacket as dp_mod
     from . import wandb as wb_mod
     if th_mod.is_tokenharbour(base_url):
@@ -2431,10 +2119,6 @@ def active_key(base_url: str) -> str | None:
     # launched from an environment profile is still recognised.
     if ib_mod.is_inferbase(base_url):
         return "inferbase"
-    # And Flex, which is the one source here with no credential to identify it
-    # by: the playground authenticates nothing, so the host is the whole test.
-    if flex_mod.is_flex(base_url):
-        return "flex"
     # And Gemini, reached directly and identified by host for the same reason:
     # there is no port to match on, and a session launched from an environment
     # profile has no file for discover() to find.
@@ -2445,11 +2129,6 @@ def active_key(base_url: str) -> str | None:
     # environment profile has no file for discover() to find.
     if deepai_mod.is_deepai(base_url):
         return "deepai"
-    # And TryFlama, reached directly and identified by host for the same
-    # reason: there is no port to match on, and a session launched from an
-    # environment profile has no file for discover() to find.
-    if tf_mod.is_tryflama(base_url):
-        return "tryflama"
     # And Packet.ai, reached directly and identified by host for the same
     # reason: there is no port to match on, and a session launched from an
     # environment profile has no file for discover() to find.
@@ -2530,156 +2209,7 @@ def load_profile(src: Source) -> dict[str, str]:
     except OSError:
         return {}
     out = _parse_exports(text)
-    # A template is not a credential. The shipped Logfare profile carries
-    # `lfu_REPLACE_ME` so the file's shape is visible in the checkout; sending
-    # that upstream would turn "you have not set a key yet" into a 401 that
-    # looks like the account is broken.
-    from . import logfare as lf_mod
-    if lf_mod.is_placeholder_token(out.get("ANTHROPIC_AUTH_TOKEN", "")):
-        out.pop("ANTHROPIC_AUTH_TOKEN", None)
     return out
-
-
-#: The profile `/zim-tokenjuice <key>` writes. The shared profile in the tree is
-#: a read-only fallback, so a personal key always goes to the operator's own
-#: file — never into the checkout.
-def tokenjuice_profile() -> Path:
-    return ZIMZILLA_HOME / "tokenjuice" / "source"
-
-
-def is_tokenjuice_key(value: str | None) -> bool:
-    """Whether *value* looks like a Token Juice key rather than a command arg.
-
-    A hint, not a gate: the upstream is the authority. It exists so
-    ``/zim-tokenjuice tj_…`` can be told apart from ``/zim-tokenjuice proxy``.
-    """
-    value = (value or "").strip()
-    return value.startswith("tj_") and 16 <= len(value) <= 200
-
-
-def save_token(token: str) -> Path:
-    """Write *token* to the operator's Token Juice profile, mode 600.
-
-    Rewritten rather than appended, so setting a key twice cannot leave two
-    ``ANTHROPIC_AUTH_TOKEN`` lines for the shell to disagree about. The shipped
-    profile is the template when this is the first key: it already carries the
-    upstream URL, the model id, and the empty ``ANTHROPIC_API_KEY`` that keeps
-    the token authoritative.
-    """
-    token = (token or "").strip()
-    profile = tokenjuice_profile()
-    lines: list[str] = []
-    for source in (profile, DEFAULT_ROOT / "packaging" / "tokenjuice" / "source"):
-        try:
-            lines = source.read_text(encoding="utf-8").splitlines()
-            break
-        except OSError:
-            continue
-    if not lines:
-        lines = [
-            "# ZimZilla — Token Juice profile (written by /zim-tokenjuice)",
-            "# Treat this file as a credential. Never commit it.",
-            "",
-            'export ANTHROPIC_BASE_URL="https://api.tokenjuice.ai/v1"',
-            'export ANTHROPIC_MODEL="deepseek-ai/DeepSeek-V4.1-Flash-1017"',
-            'export ANTHROPIC_API_KEY=""',
-        ]
-
-    out: list[str] = []
-    seen = False
-    for line in lines:
-        if line.strip().startswith("export ANTHROPIC_AUTH_TOKEN="):
-            out.append(f'export ANTHROPIC_AUTH_TOKEN="{token}"')
-            seen = True
-        else:
-            out.append(line)
-    if not seen:
-        out.append(f'export ANTHROPIC_AUTH_TOKEN="{token}"')
-    if not any(ln.strip().startswith("export ANTHROPIC_API_KEY=") for ln in out):
-        # Load-bearing: an empty string is what stops a real API key inherited
-        # from the shell from taking precedence over the token above.
-        out.append('export ANTHROPIC_API_KEY=""')
-
-    profile.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(profile.parent, 0o700)
-    profile.write_text("\n".join(out).rstrip("\n") + "\n", encoding="utf-8")
-    os.chmod(profile, 0o600)
-    return profile
-
-
-@dataclass(frozen=True)
-class TokenJuiceKey:
-    """Which Token Juice credential is in force, and where it came from.
-
-    Three origins, because the profile chain has three rungs and "a key is
-    set" is not the same answer as "you are spending the shared one":
-
-    * ``personal`` — ``$ZIMZILLA_HOME/tokenjuice/source``, written by
-      ``/tokenjuice-api-setup`` or ``/zim-tokenjuice <key>``.
-    * ``legacy``   — ``$HOME/claude-source/deepseek-claude``, the older layout,
-      still read so an existing install keeps working.
-    * ``shipped``  — ``packaging/tokenjuice/source`` in the tree, the shared key
-      every fresh clone works on.
-
-    ``tail`` is the last four characters of the token in force, which is enough
-    to tell two keys apart and not enough to be one.
-    """
-
-    origin: str
-    path: Path | None
-    tail: str
-    base_url: str
-    model: str
-
-    @property
-    def is_personal(self) -> bool:
-        return self.origin in ("personal", "legacy")
-
-
-def tokenjuice_status() -> TokenJuiceKey:
-    """Report the Token Juice credential in force, in profile order.
-
-    Read-only: it never writes, and it never reports the key itself — only the
-    last four characters. An install with nothing set at all comes back with
-    ``origin == ""``, which is what lets the UI say "no key" instead of showing
-    an empty panel.
-    """
-    for path in _profile_candidates("tokenjuice"):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        env = _parse_exports(text)
-        token = env.get("ANTHROPIC_AUTH_TOKEN", "")
-        if path == tokenjuice_profile():
-            origin = "personal"
-        elif str(path).startswith(str(DEFAULT_ROOT)):
-            origin = "shipped"
-        else:
-            origin = "legacy"
-        return TokenJuiceKey(
-            origin=origin,
-            path=path,
-            tail=token[-4:] if len(token) >= 4 else "",
-            base_url=env.get("ANTHROPIC_BASE_URL", ""),
-            model=env.get("ANTHROPIC_MODEL", ""),
-        )
-    return TokenJuiceKey(origin="", path=None, tail="", base_url="", model="")
-
-
-def clear_token() -> Path | None:
-    """Remove the operator's own Token Juice profile, falling back to shared.
-
-    Only the personal file is ever unlinked. The shipped key in the tree is
-    what makes a fresh clone work without a signup, so deleting it would be the
-    one change this command must never make — a test pins that.
-    """
-    profile = tokenjuice_profile()
-    try:
-        profile.unlink()
-    except FileNotFoundError:
-        return None
-    return profile
 
 
 def proxy_healthy(port: int, timeout: float = 2.0) -> bool:

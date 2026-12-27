@@ -303,7 +303,7 @@ def _error_from_body(body: bytes, code: int, token: str) -> str:
         message = message.replace(token, "[REDACTED_TOKEN]")
 
     if code in (401, 403):
-        hint = "the image route rejected the key — check /logfare-api-setup"
+        hint = "the image route rejected the key — check /zim-source"
     elif code == 404:
         hint = "the model or endpoint was not found — /image-gen --models lists what is up"
     elif code == 429:
@@ -508,7 +508,7 @@ def generate(
     if creds is None:
         raise ImageGenError(
             "no image route — store a Logfare key with "
-            "/logfare-api-setup <key>")
+            "/openai-endpoint <base-url> <model-name> <api-key>")
 
     api_root, token, _origin = creds
     chosen_model = (model or DEFAULT_MODEL).strip() or DEFAULT_MODEL

@@ -106,21 +106,23 @@ def test_credential_state_reads_the_profile_not_the_environment() -> None:
     with tempfile.TemporaryDirectory() as td:
         home = Path(td) / "home"
         home.mkdir()
-        profile = home / "logfare" / "source"
+        profile = home / "nvidia" / "source"
         profile.parent.mkdir(parents=True)
         profile.write_text(
-            'export ANTHROPIC_BASE_URL="https://logfare.ai/v1"\n'
-            'export ANTHROPIC_AUTH_TOKEN="lfu_testkey1234567890"\n',
+            'export ANTHROPIC_BASE_URL="https://integrate.api.nvidia.com/v1"\n'
+            'export ANTHROPIC_AUTH_TOKEN="nvapi-testkey1234567890"\n',
             encoding="utf-8")
 
         with mock.patch.dict(os.environ, _clean_env(home), clear=True):
-            key, present = sources_mod.credential_state("https://logfare.ai/v1")
-            check("state: the source is identified", key == "logfare", str(key))
+            key, present = sources_mod.credential_state(
+                "https://integrate.api.nvidia.com/v1")
+            check("state: the source is identified", key == "nvidia", str(key))
             check("state: a key in the profile counts as present", present)
 
             # And the environment-only check disagrees, which is the whole
             # reason this function exists.
-            cfg = _cfg(Path(td), token=None)
+            cfg = _cfg(Path(td),
+                       base_url="https://integrate.api.nvidia.com/v1", token=None)
             check("state: cfg.api_key_present is False for the same route",
                   not cfg.api_key_present)
 
@@ -137,24 +139,21 @@ def test_credential_state_reports_a_missing_key() -> None:
         home.mkdir()
         with mock.patch.dict(os.environ, _clean_env(home), clear=True):
             # The shipped Logfare profile is a template, so it must not count.
-            key, present = sources_mod.credential_state("https://logfare.ai/v1")
-            check("state: the source is still identified", key == "logfare", str(key))
-            check("state: a template profile is not a credential", not present)
+            key, present = sources_mod.credential_state(
+                "https://integrate.api.nvidia.com/v1")
+            check("state: the source is still identified", key == "nvidia", str(key))
+            check("state: a missing profile is not a credential", not present)
 
 
 def test_credential_state_never_refuses_a_keyless_route() -> None:
-    """Flex and AntSeed answer with no credential; they must not be blocked."""
+    """AntSeed answers with no credential; it must not be blocked."""
     with tempfile.TemporaryDirectory() as td:
         home = Path(td) / "home"
         home.mkdir()
         with mock.patch.dict(os.environ, _clean_env(home), clear=True):
-            for url, name in (
-                ("https://eu.api.flex.ai/api/playground/chat", "flex"),
-                ("http://localhost:8377", "antseed"),
-            ):
-                key, present = sources_mod.credential_state(url)
-                check(f"keyless: {name} is recognised", key == name, str(key))
-                check(f"keyless: {name} is never reported as missing", present)
+            key, present = sources_mod.credential_state("http://localhost:8377")
+            check("keyless: antseed is recognised", key == "antseed", str(key))
+            check("keyless: antseed is never reported as missing", present)
 
 
 def test_credential_state_leaves_an_unknown_endpoint_alone() -> None:
@@ -176,22 +175,16 @@ def test_setup_command_covers_every_source() -> None:
     """The command in the message must be one that exists.
 
     Two sources spell it differently from the ``/<key>-api-setup`` pattern and
-    two have no key at all, so the table is explicit. A wrong command here
+    one has no key at all, so the table is explicit. A wrong command here
     sends a new operator to a command that does not exist, which is worse than
     saying nothing.
     """
-    check("setup: logfare", sources_mod.setup_command("logfare")
-          == "/logfare-api-setup <key>", sources_mod.setup_command("logfare"))
-    check("setup: tokenjuice", sources_mod.setup_command("tokenjuice")
-          == "/tokenjuice-api-setup <key>", sources_mod.setup_command("tokenjuice"))
     check("setup: crownllm uses its own spelling",
           sources_mod.setup_command("crownllm") == "/crownllm-api-key <key>",
           sources_mod.setup_command("crownllm"))
     check("setup: deepai uses its own spelling",
           sources_mod.setup_command("deepai") == "/deepai-api-setup <key>",
           sources_mod.setup_command("deepai"))
-    check("setup: flex has no key to set",
-          sources_mod.setup_command("flex") == "", sources_mod.setup_command("flex"))
     check("setup: antseed has no key to set",
           sources_mod.setup_command("antseed") == "",
           sources_mod.setup_command("antseed"))
@@ -200,7 +193,7 @@ def test_setup_command_covers_every_source() -> None:
 
 
 def test_the_first_run_message_names_the_command_and_the_free_routes() -> None:
-    """The message a new operator reads must be actionable."""
+    """The message a new operator reads is the open-bench invitation."""
     with tempfile.TemporaryDirectory() as td:
         home = Path(td) / "home"
         home.mkdir()
@@ -208,12 +201,16 @@ def test_the_first_run_message_names_the_command_and_the_free_routes() -> None:
             agent = Agent(_cfg(Path(td)))
             msg = agent.missing_credential()
             check("message: it is not empty", bool(msg), msg[:60])
-            check("message: it names the setup command",
-                  "/logfare-api-setup <key>" in msg, msg)
-            check("message: it says where to get a key",
-                  "logfare.ai" in msg, msg)
-            check("message: it offers a route that needs no key",
-                  "/zim-flex" in msg and "/zim-tokenjuice" in msg, msg)
+            check("message: it names the custom-endpoint command",
+                  "/openai-endpoint <base-url> <model-name> <api-key>" in msg, msg)
+            check("message: it says the harness is open",
+                  "harness" in msg.lower(), msg)
+            check("message: it points at the upstream shelf",
+                  "/zim-source" in msg, msg)
+            check("message: it names zim's favourites",
+                  "/zim-nvidia" in msg and "/zim-wandb" in msg, msg)
+            check("message: it does not mention logfare",
+                  "logfare" not in msg.lower(), msg)
             check("message: it does not read as a rejected key",
                   "rejected" not in msg.lower(), msg)
             check("message: it does not name a bare environment variable",
@@ -255,8 +252,8 @@ def test_a_turn_with_no_credential_sends_nothing() -> None:
                   str(events[0].get("type")))
             check("turn: it is flagged as setup, not a failure",
                   events[0].get("setup") is True, str(events[0].get("setup")))
-            check("turn: the message names the command",
-                  "/logfare-api-setup" in events[0].get("message", ""),
+            check("turn: the message names the open-bench command",
+                  "/openai-endpoint" in events[0].get("message", ""),
                   events[0].get("message", "")[:60])
             check("turn: the turn is not counted", agent.turn_count == 0,
                   str(agent.turn_count))
@@ -286,22 +283,16 @@ def test_a_rejected_key_names_the_command_for_that_route() -> None:
     import anthropic
 
     err = anthropic.AuthenticationError.__new__(anthropic.AuthenticationError)
-    msg = Agent._friendly_error(err, "https://logfare.ai/v1", "openai")
-    check("401: the command is named", "/logfare-api-setup <key>" in msg, msg)
+    msg = Agent._friendly_error(err, "https://integrate.api.nvidia.com/v1", "openai")
+    check("401: the command is named", "/nvidia-api-setup <key>" in msg, msg)
     check("401: it still reads as an auth failure",
           "authentication failed" in msg, msg)
-
-    # Token Juice keeps its own wording: the shared key rotating is the likely
-    # cause there, and "replace it" is the right advice for a different reason.
-    tj = Agent._friendly_error(err, "https://api.tokenjuice.ai/v1", "openai")
-    check("401: Token Juice keeps its own sentence",
-          "/zim-tokenjuice" in tj, tj)
 
     # An endpoint with no setup command keeps the generic sentence rather than
     # being told to run a command that does not exist.
     custom = Agent._friendly_error(err, "https://custom.example/v1", "openai")
     check("401: an unknown endpoint gets no invented command",
-          "/logfare-api-setup" not in custom, custom)
+          "/nvidia-api-setup" not in custom, custom)
 
 
 # ---------------------------------------------------------------------------
@@ -325,8 +316,8 @@ def test_the_boot_screen_and_the_turn_agree() -> None:
             checks = {label: (value, ok) for label, value, ok in app._boot_checks()}
             value, ok = checks["API KEY"]
             check("boot: the key is reported missing", not ok, str(ok))
-            check("boot: the command is in the line",
-                  "/logfare-api-setup <key>" in value, value)
+            check("boot: the onboarding hint is in the line",
+                  "/zim-source" in value and "/openai-endpoint" in value, value)
             check("boot: it agrees with the turn",
                   bool(app.agent.missing_credential()), value)
 

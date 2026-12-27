@@ -12,7 +12,6 @@ from . import __version__
 from . import aihubmix as ah_mod
 from . import antseed as as_mod
 from . import beatapi as bp_mod
-from . import logfare as lf_mod
 from . import coarena as co_mod
 from . import moonmath as mm_mod
 from . import openrouter as or_mod
@@ -23,7 +22,6 @@ from . import crownllm as cl_mod
 from . import deepcode as deepai_mod
 from . import kenari as kn_mod
 from . import nvidia as nv_mod
-from . import tryflama as tf_mod
 from . import dashpacket as dp_mod
 from . import nousai as ns_mod
 from . import numes as nm_mod
@@ -336,23 +334,21 @@ def main(argv: list[str] | None = None) -> int:
                        ("unorouter", uno_mod), ("unrestricted", unr_mod),
                        ("respan", rp_mod), ("numes", nm_mod),
                        ("crownllm", cl_mod), ("kenari", kn_mod),
-                       ("tryflama", tf_mod),
                        ("dashpacket", dp_mod),
                        ("nousai", ns_mod),
                        ("antseed", as_mod),
                        ("aihubmix", ah_mod), ("beatapi", bp_mod),
                        ("moonmath", mm_mod), ("coarena", co_mod),
-                       ("nvidia", nv_mod), ("deepai", deepai_mod),
-                       ("logfare", lf_mod)):
+                       ("nvidia", nv_mod), ("deepai", deepai_mod)):
         if _launch != _key:
             continue
         if (_mod.applies_to_default_endpoint(cfg.base_url)
                 or _mod.active_endpoint(cfg.base_url)
-                # The built-in default is Logfare's direct endpoint now, not a
-                # local proxy. It is still a *default*, so a remembered gateway
-                # has to be able to take it over — otherwise the choice made
-                # with /zim-openrouter would silently revert on the next launch.
-                or lf_mod.active_endpoint(cfg.base_url)):
+                # The built-in default is a direct endpoint now, not a local
+                # proxy. It is still a *default*, so a remembered gateway has
+                # to be able to take it over — otherwise the choice made with
+                # /zim-openrouter would silently revert on the next launch.
+                or _mod.active_endpoint(cfg.base_url)):
             _mod.apply_to(cfg)
             break
 
@@ -425,22 +421,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if not cfg.api_key_present:
-        # Start anyway. The TUI is where a key is set (`/logfare-api-setup`),
-        # and a harness that refuses to open cannot run the command that fixes
-        # it. The first turn is what needs the credential, and it reports the
-        # missing key against the upstream instead of pretending the account is
-        # broken.
-        print(
-            "zimzilla: no credential is set yet — the harness will start, but "
-            "the first turn needs one.\n"
-            "  Logfare: get a key at https://logfare.ai, then run "
-            "`/logfare-api-setup <key>` in the TUI\n"
-            "           (or write it to ~/.zimzilla/logfare/source, mode 600).\n"
-            "  Plain OpenAI-compatible endpoint: set OPENAI_API_KEY and\n"
-            "           OPENAI_BASE_URL (add --protocol openai if the URL does "
-            "not make it obvious).\n",
-            file=sys.stderr,
-        )
+        # Start anyway. The TUI is where a key is set, and a harness that
+        # refuses to open cannot run the command that fixes it. The first turn
+        # is what needs the credential, and it reports the missing key against
+        # the upstream instead of pretending the account is broken.
+        print(f"zimzilla: {sources_mod.FIRST_RUN_MESSAGE}\n", file=sys.stderr)
 
     # Launch-time self-update. This runs after the preflight checks, so a
     # launch that cannot proceed anyway never pulls, and before the TUI takes
