@@ -19,9 +19,12 @@ from __future__ import annotations
 
 from collections import deque
 
+from rich.segment import Segment
 from rich.text import Text
 from textual.events import MouseDown, MouseMove, MouseUp
-from textual.geometry import Offset
+from textual.geometry import Offset, Size
+from textual.scroll_view import ScrollView
+from textual.strip import Strip
 from textual.widgets import Static
 
 from ..theme import Palette
@@ -74,11 +77,33 @@ class RailResizeMixin:
         self._rail_origin_width = self.DEFAULT_WIDTH
 
     def _rail_handle_at(self, offset: Offset) -> bool:
-        """Is *offset* on the draggable edge of this rail?"""
-        width = self.size.width or self._rail_width
+        """Is *offset* on the draggable edge of this rail?
+
+        Measured in the widget's *outer* coordinates, because that is what a
+        mouse event's ``offset`` is: ``size`` excludes the border and padding,
+        so using it put the handle two columns left of where the operator sees
+        the edge.
+
+        A rail that scrolls draws its scrollbar in the same columns the drag
+        handle wants, so the scrollbar wins there: dragging the bar is how the
+        operator moves the list, and a resize that started instead would be
+        maddening. The handle is the columns just inside the bar.
+        """
+        width = self.outer_size.width or self._rail_width
+        bar = self._scrollbar_columns()
         if self.RESIZE_EDGE == "right":
-            return offset.x >= width - self.RESIZE_GUTTER
-        return offset.x < self.RESIZE_GUTTER
+            edge = width - bar
+            return edge - self.RESIZE_GUTTER <= offset.x < edge
+        return bar <= offset.x < bar + self.RESIZE_GUTTER
+
+    def _scrollbar_columns(self) -> int:
+        """Columns the vertical scrollbar occupies, 0 when it is not shown."""
+        try:
+            if self.show_vertical_scrollbar:
+                return max(1, self.scrollbar_size_vertical)
+        except Exception:
+            pass
+        return 0
 
     def _apply_rail_width(self, width: int) -> None:
         width = max(self.MIN_WIDTH, min(self.MAX_WIDTH, int(width)))
@@ -317,19 +342,40 @@ class LoopRail(RailResizeMixin, Static):
         self.render_rail()
 
 
-class TodoRail(RailResizeMixin, Static):
+class TodoRail(RailResizeMixin, ScrollView):
     """The model's todo list, beside the loop rail's turn/iter readout.
 
     The model sets, recalls and notes items through the todo_* tools; the
     harness stores them on the agent and this rail paints them so a long task
-    never reads as "stopped with no progress". Each item shows its id, the
-    task, and any note the model attached — done items are ticked.
+    never reads as "stopped with no progress".
+
+    Two things make it a list rather than a paragraph:
+
+    * **A tick box per item.** ``[x]`` for done, ``[ ]`` for pending, drawn as
+      a real box so the state is legible at a glance instead of being carried
+      by a glyph's colour. The box is the first thing on the line, which is
+      what makes a column of them read as a checklist.
+    * **It scrolls.** A campaign can set thirty items and the rail is a dozen
+      rows tall; without scrolling the tail was simply unreachable. This is a
+      ``ScrollView`` — it renders its own lines and owns its scrollbar — so the
+      wheel, the scrollbar and the keyboard all move the same list.
+
+    ``ScrollView`` rather than ``VerticalScroll`` because the list is one
+    renderable, not a stack of child widgets: a ``Static`` per item would mean
+    a widget tree to rebuild on every ``todo_set`` and a focus target per row.
+    Here the whole list is a list of ``Strip``s and ``render_line`` hands back
+    the one the viewport is asking for.
     """
 
     RESIZE_EDGE = "right"
     MIN_WIDTH = 14
     MAX_WIDTH = 60
     DEFAULT_WIDTH = 26
+
+    #: The tick box, by state. A real box, not a bullet: the operator asked for
+    #: a checklist and a checklist is read by its boxes.
+    BOX_DONE = "[x]"
+    BOX_TODO = "[ ]"
 
     DEFAULT_CSS = """
     TodoRail {
@@ -344,8 +390,25 @@ class TodoRail(RailResizeMixin, Static):
            loop's trail glyphs run straight into the TODOS heading and the
            stack reads as one panel. */
         border-top: heavy $secondary;
+        /* The list is longer than the rail as soon as a real task is set, so
+           the scrollbar is the affordance that says so. One column wide, in
+           the palette's own colour, on a transparent track — the same
+           treatment the transcript and the completion popup use. */
+        overflow-y: auto;
+        overflow-x: hidden;
+        scrollbar-size-vertical: 1;
+        scrollbar-color: $secondary;
+        scrollbar-color-hover: $accent;
+        scrollbar-color-active: $accent;
+        scrollbar-background: transparent;
     }
     TodoRail.-resizing {
+        border-right: heavy $accent;
+    }
+    /* The rail is a scroll target, not a text field: it takes focus so the
+       wheel and the keyboard reach it, but it must not paint a focus border
+       over the column's own rule. */
+    TodoRail:focus {
         border-right: heavy $accent;
     }
     """
@@ -354,30 +417,140 @@ class TodoRail(RailResizeMixin, Static):
         super().__init__(**kwargs)
         self.palette = palette
         self.todos: list[dict] = []
+        #: The rendered list, one ``Strip`` per row. Rebuilt by
+        #: ``render_todos`` and read by ``render_line``; ``virtual_size`` is
+        #: set from its length so the scrollbar knows how far the list runs.
+        self._lines: list[Strip] = []
         self._init_resize()
 
+    # ---- content ----------------------------------------------------------
     def set_todos(self, todos: list[dict]) -> None:
         self.todos = list(todos or [])
         self.render_todos()
 
     def render_todos(self) -> None:
+        """Rebuild the list and repaint.
+
+        The heading is the first line and scrolls with the list rather than
+        being pinned: a pinned heading would cost a row of a rail that is
+        already short, and the rail's own border already says what it is.
+        """
         p = self.palette
-        t = Text()
-        t.append("TODOS\n\n", style=f"bold {p.accent}")
+        lines: list[Text] = []
+
+        head = Text()
+        head.append("TODOS", style=f"bold {p.accent}")
+        if self.todos:
+            done = sum(1 for i in self.todos if i.get("status") == "done")
+            head.append(f"  {done}/{len(self.todos)}", style=p.dim)
+        lines.append(head)
+        lines.append(Text())
+
         if not self.todos:
-            t.append("(none)\n", style=p.dim)
+            empty = Text()
+            empty.append("(none)", style=p.dim)
+            lines.append(empty)
         else:
             for item in self.todos:
-                mark = "✔" if item.get("status") == "done" else "○"
-                style = p.accent if item.get("status") == "done" else p.primary
-                t.append(f" {mark} ", style=style)
-                t.append(f"[{item.get('id', '?')}] ", style=f"bold {p.dim}")
-                t.append(item.get("todo", ""), style=style)
-                if item.get("note"):
-                    t.append(f" — {item['note']}", style=p.dim)
-                t.append("\n")
-        self.update(t)
+                lines.append(self._item_text(item))
 
+        self._lines = [self._to_strip(t) for t in lines]
+        self.virtual_size = Size(self._content_width(), len(self._lines))
+        self.refresh()
+
+    def _item_text(self, item: dict) -> Text:
+        """One item as a checklist row: box, id, task, note."""
+        p = self.palette
+        done = item.get("status") == "done"
+        t = Text()
+        t.append(self.BOX_DONE if done else self.BOX_TODO,
+                 style=f"bold {p.accent}" if done else p.dim)
+        t.append(" ")
+        t.append(f"[{item.get('id', '?')}] ", style=f"bold {p.dim}")
+        # A done item is dimmed rather than struck through: the box already
+        # carries the state, and a strike over a narrow rail's text is noise.
+        t.append(item.get("todo", ""), style=p.dim if done else p.primary)
+        if item.get("note"):
+            t.append(f" — {item['note']}", style=p.dim)
+        return t
+
+    def _content_width(self) -> int:
+        """The widest line, so the virtual width matches what is drawn."""
+        return max((s.cell_length for s in self._lines), default=0)
+
+    def _to_strip(self, text: Text) -> Strip:
+        """Render one ``Text`` to a ``Strip`` at the rail's inner width.
+
+        Rendered through the app's console, the way ``RichLog`` does it: a
+        widget has no console of its own, and ``Text.render`` needs one to
+        resolve styles. ``crop_extend`` then pads to the width so every row is
+        the same length — without it a short row would leave the previous
+        frame's cells behind when the list shrinks.
+        """
+        width = max(1, self.scrollable_content_region.width or self.size.width or 1)
+        console = self.app.console
+        options = console.options.update(overflow="ignore", no_wrap=True)
+        options = options.update_width(width)
+        segments = console.render(text, options)
+        lines = list(Segment.split_lines(segments))
+        strip = Strip.from_lines(lines)[0] if lines else Strip.blank(width)
+        return strip.crop_extend(0, width, self.rich_style)
+
+    # ---- rendering --------------------------------------------------------
+    def render_line(self, y: int) -> Strip:
+        """The row the viewport is asking for, offset by the scroll position."""
+        scroll_x, scroll_y = self.scroll_offset
+        index = scroll_y + y
+        width = self.scrollable_content_region.width or self.size.width or 1
+        if index < 0 or index >= len(self._lines):
+            return Strip.blank(width, self.rich_style)
+        return self._lines[index].crop_extend(scroll_x, scroll_x + width,
+                                              self.rich_style)
+
+    def on_resize(self, event) -> None:
+        # The strips are padded to the inner width, so a resize has to rebuild
+        # them or the list keeps the old width's padding.
+        self.render_todos()
+
+    # ---- scrolling --------------------------------------------------------
+    def on_mouse_scroll_up(self, event) -> None:
+        """The wheel scrolls the list, and does not bubble to the transcript.
+
+        Without ``stop()`` the wheel over the rail would also scroll whatever
+        is behind it, which is the transcript — the operator would move two
+        things at once and neither predictably.
+        """
+        event.stop()
+        self.scroll_up(animate=False)
+
+    def on_mouse_scroll_down(self, event) -> None:
+        event.stop()
+        self.scroll_down(animate=False)
+
+    def on_click(self, event) -> None:
+        """Clicking the rail focuses it, so the keyboard can scroll it."""
+        event.stop()
+        self.focus()
+
+    def key_up(self) -> None:
+        self.scroll_up(animate=False)
+
+    def key_down(self) -> None:
+        self.scroll_down(animate=False)
+
+    def key_pageup(self) -> None:
+        self.scroll_page_up(animate=False)
+
+    def key_pagedown(self) -> None:
+        self.scroll_page_down(animate=False)
+
+    def key_home(self) -> None:
+        self.scroll_home(animate=False)
+
+    def key_end(self) -> None:
+        self.scroll_end(animate=False)
+
+    # ---- palette ----------------------------------------------------------
     def apply_palette(self, palette: Palette) -> None:
         self.palette = palette
         self.render_todos()

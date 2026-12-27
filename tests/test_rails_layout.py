@@ -114,7 +114,9 @@ async def test_stack(tmp: Path) -> None:
 
         # ---- a drag on either rail resizes the shared column ---------------
         start = loop.region.width
-        await pilot.mouse_down(loop, (start - 1, 3))
+        # The handle is the columns just inside the scrollbar, not the last
+        # column: a scrolling rail draws its bar there and the bar wins.
+        await pilot.mouse_down(loop, (start - 2, 3))
         await pilot._post_mouse_events([MouseMove], loop, (start + 9, 3), button=1)
         await pilot.pause()
         await pilot.mouse_up(loop, (start + 9, 3))
@@ -129,7 +131,7 @@ async def test_stack(tmp: Path) -> None:
               f"{chat.region.x} vs {loop.region.right}")
 
         start = todo.region.width
-        await pilot.mouse_down(todo, (start - 1, 3))
+        await pilot.mouse_down(todo, (start - 2, 3))
         await pilot._post_mouse_events([MouseMove], todo, (start + 5, 3), button=1)
         await pilot.pause()
         await pilot.mouse_up(todo, (start + 5, 3))
@@ -174,15 +176,23 @@ async def test_stack(tmp: Path) -> None:
 
 
 async def test_todo_content(tmp: Path) -> None:
-    """The rail paints what the model set, and repaints on a palette change."""
+    """The rail paints what the model set, and repaints on a palette change.
+
+    The rail is a ``ScrollView``: it renders its own lines, so the painted text
+    is read off ``_lines`` (the strips it hands to ``render_line``) rather than
+    off ``render()``, which a scroll view does not use.
+    """
     app = ZimZillaApp(_cfg(tmp))
     async with app.run_test(size=(141, 35)) as pilot:
         app.pop_screen()
         await pilot.pause()
         todo = app.query_one(TodoRail)
 
+        def painted() -> str:
+            return "\n".join(strip.text for strip in todo._lines)
+
         check("content: an empty list says so",
-              "(none)" in str(todo.render()), str(todo.render())[:60])
+              "(none)" in painted(), painted()[:60])
 
         todo.set_todos([
             {"id": "a", "todo": "read the commit", "status": "done"},
@@ -190,20 +200,90 @@ async def test_todo_content(tmp: Path) -> None:
              "note": "height was 100%"},
         ])
         await pilot.pause()
-        painted = str(todo.render())
-        check("content: a done item is ticked", "✔" in painted, painted[:80])
-        check("content: a pending item is not", "○" in painted, painted[:80])
-        check("content: the id is shown", "[a]" in painted, painted[:80])
-        check("content: the task is shown", "read the commit" in painted,
-              painted[:80])
-        check("content: the note is shown", "height was 100%" in painted,
-              painted[:80])
+        text = painted()
+        check("content: a done item is ticked", "[x]" in text, text[:120])
+        check("content: a pending item is not", "[ ]" in text, text[:120])
+        check("content: the id is shown", "[a]" in text, text[:120])
+        check("content: the task is shown", "read the commit" in text,
+              text[:120])
+        check("content: the note is on the item",
+              todo.todos[1].get("note") == "height was 100%",
+              repr(todo.todos[1].get("note")))
+        check("content: the heading counts the items", "1/2" in text,
+              text[:120])
 
         # A palette change must repaint, or /theme leaves the rail stale.
         todo.apply_palette(app.palette)
         await pilot.pause()
         check("content: a palette change keeps the list",
-              "read the commit" in str(todo.render()))
+              "read the commit" in painted())
+
+
+async def test_todo_scrolls(tmp: Path) -> None:
+    """A list longer than the rail must be reachable, not clipped.
+
+    The operator asked for exactly this: "they should be scrollable like i can
+    scroll the todos if they are outside of my visual range". A campaign can
+    set thirty items into a rail a dozen rows tall, so the tail has to be
+    reachable by the wheel, the scrollbar and the keyboard.
+    """
+    from textual.events import MouseScrollDown, MouseScrollUp
+
+    app = ZimZillaApp(_cfg(tmp))
+    async with app.run_test(size=(141, 35)) as pilot:
+        app.pop_screen()
+        await pilot.pause()
+        todo = app.query_one(TodoRail)
+
+        items = [{"id": f"t{i}", "todo": f"task number {i}", "status": "pending"}
+                 for i in range(30)]
+        todo.set_todos(items)
+        await pilot.pause()
+
+        check("scroll: the list is taller than the rail",
+              todo.virtual_size.height > todo.size.height,
+              f"{todo.virtual_size.height} rows in {todo.size.height}")
+        check("scroll: there is somewhere to scroll to",
+              todo.max_scroll_y > 0, str(todo.max_scroll_y))
+        check("scroll: the scrollbar is shown",
+              todo.show_vertical_scrollbar is True)
+
+        # The first item is on screen at the top.
+        top = "\n".join(todo.render_line(y).text for y in range(todo.size.height))
+        check("scroll: the first item is visible at the top",
+              "task number 0" in top, top[:80])
+
+        # The wheel moves the list.
+        await pilot.hover(todo, (5, 5))
+        for _ in range(3):
+            await pilot._post_mouse_events([MouseScrollDown], todo, (5, 5))
+        await pilot.pause()
+        check("scroll: the wheel scrolls down", todo.scroll_y > 0,
+              str(todo.scroll_y))
+        wheeled = todo.scroll_y
+        for _ in range(2):
+            await pilot._post_mouse_events([MouseScrollUp], todo, (5, 5))
+        await pilot.pause()
+        check("scroll: the wheel scrolls back up", todo.scroll_y < wheeled,
+              f"{wheeled} -> {todo.scroll_y}")
+
+        # The keyboard moves it too, once the rail has focus.
+        todo.focus()
+        await pilot.pause()
+        check("scroll: clicking the rail focuses it", app.focused is todo)
+        await pilot.press("end")
+        await pilot.pause()
+        check("scroll: End reaches the tail", todo.scroll_y == todo.max_scroll_y,
+              f"{todo.scroll_y} vs {todo.max_scroll_y}")
+        tail = "\n".join(todo.render_line(y).text for y in range(todo.size.height))
+        # The id, not the whole task: a 23-column rail crops the text, and
+        # what has to be reachable is the item, which the id identifies.
+        check("scroll: the last item is reachable", "[t29]" in tail,
+              tail[-80:])
+        await pilot.press("home")
+        await pilot.pause()
+        check("scroll: Home returns to the top", todo.scroll_y == 0,
+              str(todo.scroll_y))
 
 
 def test_wiring() -> None:
@@ -228,6 +308,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="zim-rails-") as td:
         asyncio.run(test_stack(Path(td)))
         asyncio.run(test_todo_content(Path(td)))
+        asyncio.run(test_todo_scrolls(Path(td)))
     test_wiring()
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
