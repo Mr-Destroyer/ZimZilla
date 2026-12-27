@@ -298,6 +298,23 @@ def _visible_text(content) -> str:
     return "\n".join(parts)
 
 
+def _format_todos(todos: list[dict]) -> str:
+    """The todo list as the model reads it back, one item per line.
+
+    Shared by ``todo_recall``'s result and the per-turn reload so the two can
+    never drift: the model sees the same shape whether it asked for the list
+    or the harness folded it into the turn.
+    """
+    if not todos:
+        return "todo list is empty"
+    lines = [f"todo list — {len(todos)} item(s)"]
+    for item in todos:
+        mark = "✔" if item.get("status") == "done" else "○"
+        note = f" — {item['note']}" if item.get("note") else ""
+        lines.append(f"  {mark} [{item.get('id', '?')}] {item.get('todo', '')}{note}")
+    return "\n".join(lines)
+
+
 def looks_like_refusal(text: str) -> bool:
     """Whether a reply is a refusal rather than an answer.
 
@@ -1427,12 +1444,8 @@ class Agent:
         # user text like a notice: appending a standalone message would break the
         # user/assistant alternation.
         if self.todos:
-            lines = ["[your todo list — reload it at the start of every turn]"]
-            for item in self.todos:
-                mark = "✔" if item.get("status") == "done" else "○"
-                note = f" — {item['note']}" if item.get("note") else ""
-                lines.append(f"  {mark} [{item['id']}] {item['todo']}{note}")
-            todo_text = "\n".join(lines)
+            todo_text = ("[your todo list — reload it at the start of every turn]\n"
+                         + _format_todos(self.todos))
             notice = f"{todo_text}\n\n{notice}" if notice else todo_text
         if notice:
             user_text = f"{notice}\n\n---\n\n{user_text}"
@@ -1989,6 +2002,35 @@ class Agent:
 
                 meta = result.meta or {}
 
+                # The model owns its todo list: todo_set replaces it wholesale,
+                # todo_note appends a note to one item. The harness stores the
+                # live list and feeds it back on every turn so a long task never
+                # reads as "stopped with no progress".
+                #
+                # This runs BEFORE the tool_result event is yielded, not after.
+                # The UI refreshes the todo rail from ``agent.todos`` when it
+                # handles that event, so storing the list afterwards handed the
+                # rail the *previous* list — empty on the first todo_set of a
+                # session, which is why the transcript said "todo list set: 3
+                # item(s)" while the panel still read "(none)".
+                if call.name == "todo_set" and not result.is_error:
+                    self.todos = meta.get("todos", [])
+                elif call.name == "todo_note" and not result.is_error:
+                    todo_id = meta.get("todo_id")
+                    note = meta.get("note")
+                    for item in self.todos:
+                        if item["id"] == todo_id:
+                            item["note"] = note
+                            break
+                elif call.name == "todo_recall" and not result.is_error:
+                    # The tool is the read side and cannot see the agent's
+                    # list, so the merge its docstring promises happens here.
+                    # Without it the model got "todo list recalled" and no
+                    # items — a recall that recalled nothing.
+                    meta["todos"] = [dict(i) for i in self.todos]
+                    result = tools_mod.ToolResult(
+                        _format_todos(self.todos), meta=meta)
+
                 if meta.get("blocked"):
                     yield {
                         "type": "blocked",
@@ -2035,20 +2077,6 @@ class Agent:
                 # is the case the cap exists to stop.
                 if not result.is_error and not meta.get("denied"):
                     progressed = True
-
-                # The model owns its todo list: todo_set replaces it wholesale,
-                # todo_note appends a note to one item. The harness stores the
-                # live list and feeds it back on every turn so a long task never
-                # reads as "stopped with no progress".
-                if call.name == "todo_set" and not result.is_error:
-                    self.todos = meta.get("todos", [])
-                elif call.name == "todo_note" and not result.is_error:
-                    todo_id = meta.get("todo_id")
-                    note = meta.get("note")
-                    for item in self.todos:
-                        if item["id"] == todo_id:
-                            item["note"] = note
-                            break
 
             self.messages.append({"role": "user", "content": tool_results})
             # Only the newest screenshots are worth re-sending on every round;
