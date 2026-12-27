@@ -396,7 +396,7 @@ def test_wiring() -> None:
     check("tui: the gateway table knows it", 'if kind == "dashpacket":' in app)
     check("tui: the status pane lists it", '("dashpacket", dp_mod' in app)
     check("tui: /models accepts it", '"dashpacket"' in
-          app.split('known = {"logfare"', 1)[-1].split("}", 1)[0])
+          app.rsplit("known = {", 1)[-1].split("}", 1)[0])
     check("tui: /model refetches for it", 'elif active == "dashpacket":' in app)
     check("tui: the switch probes the key-gated catalogue",
           'elif src.key == "dashpacket":' in app)

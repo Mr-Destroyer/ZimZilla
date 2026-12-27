@@ -420,29 +420,23 @@ def test_wiring(tmp: Path) -> None:
     app_src = (ROOT / "zimzilla" / "ui" / "app.py").read_text(encoding="utf-8")
     check("wiring: dispatch has /effort",
           '"effort": lambda a: self._cmd_effort(a)' in app_src)
-    check("wiring: dispatch has /tokenjuice-api-setup",
-          '"tokenjuice-api-setup": lambda a: self._cmd_tokenjuice_key(a)'
-          in app_src)
-    check("wiring: the short spelling is accepted too",
-          '"tokenjuic-api-setup": lambda a: self._cmd_tokenjuice_key(a)'
-          in app_src)
     check("wiring: the help table names /effort",
           '("/effort [low|medium|high|off]"' in app_src)
-    check("wiring: the help table names /tokenjuice-api-setup",
-          '("/tokenjuice-api-setup [key|clear]"' in app_src)
     check("wiring: the palette names /effort",
           '("/effort", "raise or lower how hard the model thinks", "effort")'
           in app_src)
-    check("wiring: the palette names /tokenjuice-api-setup",
-          '"/tokenjuice-api-setup", "your own Token Juice key' in app_src)
     check("wiring: /effort answers while busy", "effort" in ZimZillaApp.BUSY_OK)
-    check("wiring: /tokenjuice-api-setup answers while busy",
-          "tokenjuice-api-setup" in ZimZillaApp.BUSY_OK)
 
     names = [n for n, _ in SLASH_COMMANDS]
     check("wiring: completion popup lists /effort", "/effort" in names)
-    check("wiring: completion popup lists /tokenjuice-api-setup",
-          "/tokenjuice-api-setup" in names)
+
+    # Token Juice is retired, so its setup command must be gone from every
+    # surface — a command in the palette that no longer dispatches is worse
+    # than one that was never offered.
+    check("wiring: /tokenjuice-api-setup is gone from the dispatch",
+          "tokenjuice-api-setup" not in app_src)
+    check("wiring: /tokenjuice-api-setup is gone from the palette",
+          "/tokenjuice-api-setup" not in names)
 
     main_src = (ROOT / "zimzilla" / "__main__.py").read_text(encoding="utf-8")
     check("wiring: --effort is a launch flag", '"--effort"' in main_src)

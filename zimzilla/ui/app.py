@@ -927,6 +927,7 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/zim-infronai [proxy]", "switch upstream to InfronAI (direct; `proxy` to go via :4003)"),
         ("/zim-nvidia", "switch upstream to NVIDIA NIM (direct, free dev tier)"),
         ("/zim-nousai", "switch upstream to Nousai (direct, free models)"),
+        ("/zim-sybil", "switch upstream to Sybil (direct, free until January 1)"),
         ("/zim-prismrouter", "switch upstream to PrismRouter (direct, all models free)"),
         ("/zim-wandb", "switch upstream to wandb.ai inference (direct, free)"),
         ("/zim-deepseek", "talk DeepSeek on wandb.ai inference — operator key"),

@@ -656,8 +656,12 @@ def test_active_key_recognises_host() -> None:
     check("host: sources.active_key finds it", s.active_key("https://aihubmix.com") == "aihubmix")
     check("host: it is a builtin, so a selection survives a launch",
           "aihubmix" in s.BUILTIN_KEYS)
+    # The port path still works for the local proxies that remain. Logfare's
+    # 4001 is gone with the module, so IteraCompute's 4002 stands in for it:
+    # what is being pinned is that a bare localhost URL is still identified by
+    # port, not that any particular port is claimed.
     check("host: the port path still works",
-          s.active_key("http://localhost:4001") == "logfare")
+          s.active_key("http://localhost:4002") == "iteracompute")
 
 
 def test_apply_and_guard(tmp: Path) -> None:
@@ -851,7 +855,7 @@ def test_tui_surfaces() -> None:
     # grows every time a source is added, and pinning the exact neighbours made
     # this fail on a change that was correct. What the check is for is that
     # aihubmix is in the set at all.
-    _known = app_src.split('known = {"logfare"', 1)[-1].split("}", 1)[0]
+    _known = app_src.rsplit("known = {", 1)[-1].split("}", 1)[0]
     check("tui: /models accepts it", '"aihubmix"' in _known, _known[:120])
     check("tui: the launcher restores it",
           '("aihubmix", ah_mod)' in main_src)
@@ -859,8 +863,13 @@ def test_tui_surfaces() -> None:
           "from .. import aihubmix as ah_mod" in app_src)
     check("tui: /models completion offers it",
           '"antseed", "aihubmix"' in comp_src)
+    # The guard is the tuple of sources whose catalog `/model` refetches before
+    # refusing a name. Logfare used to lead it; it is retired, so the check is
+    # that aihubmix is in the tuple at all rather than that it sits beside a
+    # particular neighbour.
+    _guard = app_src.split("if active in (", 1)[-1].split(")", 1)[0]
     check("tui: it is a known source for the guard",
-          '"logfare", "aihubmix"' in app_src)
+          '"aihubmix"' in _guard, _guard[:160])
 
 
 def main() -> int:

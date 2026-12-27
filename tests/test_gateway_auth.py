@@ -111,12 +111,19 @@ def test_a_stale_api_key_is_not_forwarded_with_a_token() -> None:
 
 
 def test_an_api_key_still_works_on_its_own() -> None:
-    """The ordinary path must be untouched by any of this."""
+    """The ordinary path must be untouched by any of this.
+
+    Which header carries the key is the SDK's business, not this harness's, and
+    it has changed: anthropic 0.x sent ``x-api-key``, 2.x sends
+    ``Authorization: Bearer``. What must hold either way is that the key is sent
+    and that nothing else is invented alongside it — so the assertion is about
+    the credential, not about the spelling.
+    """
     hdrs = _auth_headers(_cfg(api_key="sk-plain-key"))
-    check("auth: a plain api_key is still sent",
-          hdrs.get("x-api-key") == "sk-plain-key", str(hdrs))
-    check("auth: no bearer token is invented",
-          "authorization" not in hdrs, str(hdrs))
+    sent = [v for v in hdrs.values() if "sk-plain-key" in v]
+    check("auth: a plain api_key is still sent", len(sent) == 1, str(hdrs))
+    check("auth: no second credential is invented",
+          len(hdrs) == 1, str(hdrs))
 
 
 def test_no_credential_sends_no_auth_header() -> None:

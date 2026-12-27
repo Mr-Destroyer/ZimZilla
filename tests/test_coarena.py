@@ -812,8 +812,12 @@ def test_launcher_restores_the_route() -> None:
     """
     launcher = (ROOT / "packaging" / "zimzilla").read_text(encoding="utf-8")
 
+    # The hosted branch is one case pattern that grows with every gateway, so
+    # pinning its exact tail made this fail on a change that was correct. What
+    # the check is for is that coarena is in the pattern at all.
+    _pattern = launcher.split('case "$_current_source" in', 1)[-1].split(")", 1)[0]
     check("launcher: the hosted branch includes it",
-          "tokenharbour|openrouter|moonmath|coarena)" in launcher)
+          "coarena" in _pattern.split("|"), _pattern[:200])
     start = launcher.index('case "$_current_source" in')
     end = launcher.index("esac", start)
     branch = launcher[start:end]

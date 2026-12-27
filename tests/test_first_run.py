@@ -85,8 +85,17 @@ def _clean_env(home: Path) -> dict[str, str]:
     return env
 
 
-def _cfg(tmp: Path, base_url: str = "https://logfare.ai/v1",
+def _cfg(tmp: Path, base_url: str = "",
          token: str | None = None) -> Config:
+    """A config on the fresh route — no upstream chosen.
+
+    ``DEFAULT_BASE_URL`` is empty now that the shipped default upstream is
+    retired, so "a new operator with no key" is literally a session with no
+    base URL. The old default here was Logfare's host, which is no longer a
+    source at all: ``active_key`` returns ``None`` for it, which reads as an
+    unknown custom endpoint and therefore as "no credential needed" — the
+    opposite of the state this suite is about.
+    """
     cfg = Config.from_env(workdir=tmp, base_url=base_url, auth_token=token)
     cfg.state_dir = tmp / "state"
     return cfg

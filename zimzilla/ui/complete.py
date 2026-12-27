@@ -35,6 +35,8 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/cost", "session token and cost breakdown"),
     ("/usage", "all-time usage — models, sources, tokens, daily graph"),
     ("/memory", "what ZimZilla remembers about you"),
+    ("/todos", "the model's todo list — what it is working on and what is done"),
+    ("/update", "check the upstream and fast-forward onto new commits"),
     ("/scope", "show scope guard status"),
     ("/rain", "toggle the matrix-rain background"),
     ("/think", "toggle showing the model's own reasoning"),

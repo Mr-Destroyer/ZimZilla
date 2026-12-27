@@ -172,8 +172,14 @@ async def test_a_missing_report_is_said_out_loud(wd: Path) -> None:
               "report.md was not written" in blob, blob[-900:])
         check("ui: the missing deliverable was stated plainly",
               "report.md was never written" in blob, blob[-900:])
+        # The transcript is wrapped to the pane's width, so a long case-dir
+        # name is split mid-word across two lines ("email-target-ex" /
+        # "ample.com"). Strip the wrapping whitespace entirely before the
+        # substring test: what is being pinned is that the path is named, not
+        # that it fits on one line of whatever width the rails happen to be at.
+        flat = "".join(blob.split())
         check("ui: the message names where it was expected",
-              "report.md" in blob and "email-target-example.com" in blob,
+              "report.md" in flat and "email-target-example.com" in flat,
               blob[-900:])
         # The failure must not read as a success. The run's own tidy-up keeps
         # the evidence, and nothing archived a report that does not exist.

@@ -757,7 +757,7 @@ def test_tui_surfaces() -> None:
           'if active == "unrestricted" else None' in app_src)
     check("tui: /model refetches for it", 'elif active == "unrestricted":' in app_src)
     check("tui: /models accepts it",
-          '"unrestricted"' in app_src.split('known = {"logfare"', 1)[-1].split("}", 1)[0])
+          '"unrestricted"' in app_src.rsplit("known = {", 1)[-1].split("}", 1)[0])
     check("tui: the switch probes rather than trusting the price column",
           "_switch_unrestricted" in app_src
           and "first_callable" in app_src)

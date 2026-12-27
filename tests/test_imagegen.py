@@ -335,14 +335,17 @@ def test_errors(tmp: Path) -> None:
     check("errors: the upstream message is carried", "bad key" in auth, auth)
     check("errors: the key is never echoed", TOKEN not in auth, auth)
 
-    with mock.patch.object(LF, "load_credentials", return_value=None):
-        cfg2 = _cfg(tmp, base_url="https://integrate.api.nvidia.com/v1",
-                    auth_token=None)
-        try:
-            IG.generate("x", cfg=cfg2)
-            no_key = ""
-        except IG.ImageGenError as e:
-            no_key = str(e)
+    # A session with no key has no image route at all. There is no stored
+    # fallback to reach for any more — Logfare was the one upstream that served
+    # images and it is retired — so the refusal is the honest answer rather
+    # than a request sent to a host the operator never chose.
+    cfg2 = _cfg(tmp, base_url="https://integrate.api.nvidia.com/v1",
+                auth_token=None, api_key=None)
+    try:
+        IG.generate("x", cfg=cfg2)
+        no_key = ""
+    except IG.ImageGenError as e:
+        no_key = str(e)
     check("errors: no key is explained, not raised raw",
           "no image route" in no_key, no_key)
 

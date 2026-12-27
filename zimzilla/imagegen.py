@@ -35,7 +35,7 @@ from pathlib import Path
 from .sandbox import SandboxError, display_path, resolve_in_jail
 
 #: The model used when the operator does not name one. ``flux-1-schnell`` is
-#: the fast/cheap member of Logfare's Flux line and is the sensible default for
+#: the fast/cheap member of the Flux line and is the sensible default for
 #: "make me a picture" — ``--model`` reaches the larger ones. The catalog can
 #: move, so a 404 says to run ``/image-gen --models`` rather than guessing.
 DEFAULT_MODEL = "flux-1-schnell"
@@ -503,8 +503,8 @@ def generate(
     creds = credentials(cfg)
     if creds is None:
         raise ImageGenError(
-            "no image route — store a Logfare key with "
-            "/openai-endpoint <base-url> <model-name> <api-key>")
+            "no image route — point the session at an endpoint that serves "
+            "images with /openai-endpoint <base-url> <model-name> <api-key>")
 
     api_root, token, _origin = creds
     chosen_model = (model or DEFAULT_MODEL).strip() or DEFAULT_MODEL

@@ -165,7 +165,7 @@ def test_wiring() -> None:
     check("tui: the gateway table knows it", 'if kind == "crownllm":' in app)
     check("tui: the status pane lists it", '("crownllm", cl_mod' in app)
     check("tui: /models accepts it", '"crownllm"' in
-          app.split('known = {"logfare"', 1)[-1].split("}", 1)[0])
+          app.rsplit("known = {", 1)[-1].split("}", 1)[0])
     check("tui: /model refetches for it", 'elif active == "crownllm":' in app)
     check("launch: the restore list knows it", '("crownllm", cl_mod)' in main)
     check("prompt: the model is told where the key lives",
