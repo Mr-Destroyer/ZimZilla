@@ -2314,6 +2314,11 @@ startup and then ignored. Rename it to `allow.yaml` or `out-of-scope.yaml`.
 | `/voice [on\|off]` | spoken launch greeting and end-of-turn recap |
 | `/discord-rpc [id\|on\|off\|asset\|logo]` | show ZimZilla on your Discord profile |
 | `/effort [low\|medium\|high\|off]` | how hard the model thinks — `reasoning_effort`, or a thinking budget, per protocol |
+| `/new-session [name]` | open another conversation — its own agent, route and transcript |
+| `/sessions` | list the open sessions, what each is doing, and switch |
+| `/session <n\|name>` | switch to a session by its row number or its name |
+| `/rename-session <name>` | name the session you are in |
+| `/close-session [n\|name]` | close a session (the last one cannot be closed) |
 | `/panes` | re-open this session under tmux — `ctrl+b h`/`v` split |
 | `/rce [sessions]` | the shared remote shell — toggle the pane, or list the sessions |
 | `/zim-opencode [--model id] [--refresh] [-- args]` | open **opencode** in this terminal behind a fresh rotating IP — free models, no account, nothing global |
@@ -2768,6 +2773,92 @@ Endpoints (4 unique, newest first):
   the net log would sit still while the page kept fetching.
 - Passwords are masked in the form report, so a value never reaches the journal.
 - Headless by default, matching `browse`. `ZIMZILLA_BROWSER_HEADED=1` watches it.
+
+---
+
+## Multiple sessions
+
+ZimZilla used to be one conversation: one agent, one transcript, one busy flag,
+one hunt. That is the right shape for a single engagement and the wrong one for
+an operator who wants a `/bug-hunt` campaign running against one target while
+they drive `/zim-suite` against another.
+
+`/new-session` makes it a list. Each session is a whole conversation of its own:
+
+```text
+/new-session hunt          open one, named, and switch to it
+/new-session --stay bg     open one and stay where you are
+/sessions                  what is open, what each is doing
+/session 2                 switch by row number
+/session hunt              ...or by name
+/rename-session recon run  name the one you are in
+/close-session 2           close one (the last one cannot be closed)
+```
+
+The list sits under the telemetry column, one row per session:
+
+```diagram
+SESSIONS  3
+▌◈ 1 hunt        w4
+  · 2 recon run   t12
+  ▸ 3 scratch     t3 ⟳
+```
+
+`▌` marks the one on screen, `◈` is a campaign, `▸` a turn in flight, `·` idle.
+The number is the campaign's wave while one is running and the turn count
+otherwise — the two never both apply. Clicking a row switches to it.
+
+### What is per-session
+
+Everything that belongs to *one* conversation, which is more than it looks:
+
+| Per session | Why |
+|:--|:--|
+| `Config` | its own route, model, mode and scope guard — a `/zim-source` in one does not move the other |
+| `Agent` | its own history, token accounting, todo list and compaction |
+| busy / cancel / stream buffers | a turn in one neither blocks nor corrupts a turn in another |
+| campaign state | two `/bug-hunt` campaigns can run at once against two targets |
+| widgets | its own transcript, loop rail, todo rail, telemetry rail and status bar |
+
+Deliberately **not** per-session: the memory file, the usage ledger, the voice,
+the Discord presence, the skills selection and the MCP registry. Those describe
+the operator and the machine, not the conversation.
+
+### How a background turn stays in its own lane
+
+The app's `self.agent`, `self.busy` and `self.cfg` are properties that resolve
+through a `ContextVar` holding the session uid. A worker sets it once when it is
+spawned and every `await` inside keeps it, so a turn running in session 2 reads
+and writes session 2's state even while session 1 is the one on screen. Without
+that, two concurrent turns would share one set of attributes and the second
+would clobber the first.
+
+```diagram
+  operator types in session 1        operator switches to session 2
+            │                                   │
+            ▼                                   ▼
+   ┌─────────────────┐                 ┌─────────────────┐
+   │ worker, CURRENT=1│                │ UI callbacks,   │
+   │ self.agent ──────┼──► session 1    │ CURRENT=-1      │
+   │ self.busy  ──────┼──► session 1    │ self.agent ─────┼──► session 2
+   └─────────────────┘                 └─────────────────┘
+        keeps writing to its own transcript, its own rail, its own bar
+```
+
+One rule follows from this and is worth knowing if you touch the code: **"which
+session is on screen" is a fact about the harness, not about the calling task.**
+Anything that moves the UI asks `book.shown()`; anything that acts on behalf of
+a turn asks `book.current()`. Asking `current()` in a switch is a silent no-op,
+because the worker doing the switching still belongs to the session it is
+leaving.
+
+### What it costs
+
+Each session is a full agent with its own history, so N sessions is N context
+windows in flight. The book holds 24 and the rail shows 8 before it scrolls;
+the limit is the list being readable, not the machine. A session with a campaign
+running keeps spending while you are looking at another one — `/sessions` is how
+you see that.
 
 ---
 
@@ -4141,6 +4232,8 @@ zimzilla/                     the package
                               one journal, marks, tamper rules, the route guard
   ui/pentestpane.py           the pentest pane — the page, its net log, and a
                               click map back to a viewport pixel
+  sessions.py                 multiple conversations in one harness — the book,
+                              the per-session context, the config fork
   voice.py                    launch greeting and idle recap (Edge TTS / mpv)
   memory.py                   local operator facts — name, likes, preferences
   skills.py                   installed skills — SKILL.md discovery, the pinned
@@ -4226,6 +4319,7 @@ python tests/test_tryflama.py      # /zim-tryflama — four free spellings, pric
 python tests/test_dashpacket.py    # /zim-dashpacket — key-gated catalogue, 403 vs 401, no price
 python tests/test_image_pane.py    # show_image — half-block renderer, pane controls, tool
 python tests/test_rce_pane.py      # the shared RCE pane — journal, pane, sharing, gate
+python tests/test_sessions.py      # multiple sessions — the book, the context, the rail, the switch
 python tests/test_connect.py       # /connect — bridge generation, MCP handshake, Kdenlive render
 python tests/test_voice.py         # launch greeting, idle recap, redaction, wiring
 python tests/test_memory_usage.py  # operator memory + persistent /usage ledger

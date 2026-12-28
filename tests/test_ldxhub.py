@@ -1298,8 +1298,12 @@ def test_tui_surfaces() -> None:
     check("tui: the status pane shows the keyless hint, and says browsing is free",
           "no key — /ldxhub-api-setup (jobs; /ldxhub-models " in app
           and "browses free)" in app)
+    # `@session_work` is the app's own `@work`: the same decorator, plus the
+    # session context the worker has to run in. Either spelling means the fetch
+    # is a thread worker, which is the fact this check is about.
     check("tui: the fetch runs off the UI thread",
-          "@work(exclusive=True, thread=True)" in app
+          ("@session_work(exclusive=True, thread=True)" in app
+           or "@work(exclusive=True, thread=True)" in app)
           and "def _fetch_ldxhub_models(self, service: str) -> None:" in app)
     check("tui: the key is never echoed back",
           "…{key[-4:]}" in app or "key[-4:]" in app)

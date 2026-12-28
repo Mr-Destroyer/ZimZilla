@@ -22,6 +22,7 @@ from collections import deque
 from rich.segment import Segment
 from rich.text import Text
 from textual.events import MouseDown, MouseMove, MouseUp
+from textual.message import Message
 from textual.geometry import Offset, Size
 from textual.scroll_view import ScrollView
 from textual.strip import Strip
@@ -1047,3 +1048,229 @@ class TelemetryRail(RailResizeMixin, Static):
         self.styles.border_left = ("heavy", palette.dim)
         self._render_title()
         self._render_cost()
+
+
+class SessionRail(ScrollView):
+    """The session list, under the telemetry column.
+
+    One row per session: a state glyph, the name, and the two numbers that say
+    whether it is doing anything — turns and cost. The active session is lit
+    and marked; a session with a campaign running shows the campaign's wave
+    instead of its turn count, because that is the thing that is moving.
+
+    It is a ``ScrollView`` for the same reason the todo rail is: the list is one
+    renderable, not a stack of child widgets, so a session appearing or a state
+    changing is a re-render rather than a widget tree to rebuild. It also means
+    the wheel and the scrollbar work without a focus target per row.
+
+    Clicking a row activates that session. The row geometry is computed from the
+    same list the renderer walks, so a click cannot land on the wrong session
+    after a scroll — see :meth:`_row_at`.
+    """
+
+    #: Rows the rail will show before it scrolls. The rail is docked under the
+    #: telemetry column, which is already tall; this keeps a long list from
+    #: eating the telemetry it sits beneath.
+    MAX_ROWS = 8
+
+    DEFAULT_CSS = """
+    SessionRail {
+        width: 100%;
+        height: auto;
+        max-height: 10;
+        padding: 0 1;
+        border-top: heavy $secondary;
+        overflow-y: auto;
+        overflow-x: hidden;
+        scrollbar-size-vertical: 1;
+        scrollbar-color: $secondary;
+        scrollbar-color-hover: $accent;
+        scrollbar-color-active: $accent;
+        scrollbar-background: transparent;
+    }
+    SessionRail:focus {
+        border-top: heavy $accent;
+    }
+    """
+
+    def __init__(self, palette: Palette, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.palette = palette
+        #: The sessions to draw, in order. Set by the app on every change.
+        self.rows: list = []
+        #: The uid of the session on screen, or -1.
+        self.active_uid: int = -1
+        #: The rendered list, one ``Strip`` per row, and the row index each
+        #: strip belongs to — the heading and blank rows map to -1 so a click
+        #: on them does nothing.
+        self._lines: list[Strip] = []
+        self._row_of_line: list[int] = []
+
+    # ---- content ----------------------------------------------------------
+    def set_sessions(self, rows: list, active_uid: int) -> None:
+        """Replace the list and repaint. *rows* are ``Session`` objects."""
+        self.rows = list(rows or [])
+        self.active_uid = int(active_uid)
+        self.render_sessions()
+
+    def render_sessions(self) -> None:
+        p = self.palette
+        lines: list[Text] = []
+        row_of: list[int] = []
+
+        head = Text()
+        head.append("SESSIONS", style=f"bold {p.accent}")
+        if self.rows:
+            head.append(f"  {len(self.rows)}", style=p.dim)
+        lines.append(head)
+        row_of.append(-1)
+        lines.append(Text())
+        row_of.append(-1)
+
+        if not self.rows:
+            empty = Text()
+            empty.append("(none)", style=p.dim)
+            lines.append(empty)
+            row_of.append(-1)
+        else:
+            for index, session in enumerate(self.rows):
+                lines.append(self._row_text(index, session))
+                row_of.append(index)
+
+        self._lines = [self._to_strip(t) for t in lines]
+        self._row_of_line = row_of
+        self.virtual_size = Size(self._content_width(), len(self._lines))
+        self.refresh()
+
+    def _row_text(self, index: int, session) -> Text:
+        """One session as a row: glyph, position, name, and its live numbers."""
+        p = self.palette
+        active = session.uid == self.active_uid
+        state = session.state()
+        glyph = session.glyph()
+        colour = {"hacking": p.accent, "busy": p.primary,
+                  "idle": p.dim}.get(state, p.dim)
+
+        t = Text()
+        # The active marker is a filled bar in the first column, so the eye
+        # finds the session it is typing into without reading the names.
+        t.append("▌" if active else " ", style=f"bold {p.accent}")
+        t.append(f"{glyph} ", style=f"bold {colour}")
+        t.append(f"{index + 1} ", style=f"bold {p.dim}" if not active else f"bold {p.accent}")
+        name = session.label
+        # The rail is narrow; a long name is cut rather than wrapped, because a
+        # wrapped row would break the one-row-per-session reading.
+        limit = max(6, (self._content_width() or 30) - 12)
+        if len(name) > limit:
+            name = name[: limit - 1] + "…"
+        t.append(name, style=f"bold {p.accent}" if active else p.primary)
+
+        # The numbers. A campaign's wave is more informative than a turn count
+        # while it is running, and the two never both apply.
+        t.append("  ")
+        if session.hunt_run is not None:
+            t.append(f"w{getattr(session.hunt_run, 'wave', 0)}", style=p.accent)
+        else:
+            t.append(f"t{session.turns()}", style=p.dim)
+        if session.busy and session.hunt_run is None:
+            t.append(" ⟳", style=f"bold {p.accent}")
+        return t
+
+    # ---- geometry ---------------------------------------------------------
+    def _content_width(self) -> int:
+        """The widest line, so the virtual width matches what is drawn."""
+        return max((s.cell_length for s in self._lines), default=0)
+
+    def _to_strip(self, text: Text) -> Strip:
+        """Render one ``Text`` to a ``Strip`` at the rail's inner width.
+
+        Same treatment as the todo rail's: rendered through the app's console
+        (a widget has no console of its own and ``Text.render`` needs one to
+        resolve styles), then padded to the width so a short row cannot leave
+        the previous frame's cells behind when the list shrinks.
+        """
+        width = max(1, self.scrollable_content_region.width or self.size.width or 1)
+        console = self.app.console
+        options = console.options.update(overflow="ignore", no_wrap=True)
+        options = options.update_width(width)
+        segments = console.render(text, options)
+        lines = list(Segment.split_lines(segments))
+        strip = Strip.from_lines(lines)[0] if lines else Strip.blank(width)
+        return strip.crop_extend(0, width, self.rich_style)
+
+    def render_line(self, y: int) -> Strip:
+        """The row the viewport is asking for, offset by the scroll position."""
+        scroll_x, scroll_y = self.scroll_offset
+        index = scroll_y + y
+        width = self.scrollable_content_region.width or self.size.width or 1
+        if index < 0 or index >= len(self._lines):
+            return Strip.blank(width, self.rich_style)
+        return self._lines[index].crop_extend(scroll_x, scroll_x + width,
+                                              self.rich_style)
+
+    def on_resize(self, event) -> None:
+        # The strips are padded to the inner width, so a resize has to rebuild
+        # them or the list keeps the old width's padding.
+        self.render_sessions()
+
+    # ---- interaction ------------------------------------------------------
+    def _row_at(self, offset: Offset) -> int:
+        """Which session row a click at *offset* lands on, or -1.
+
+        Measured against the scroll offset, so a click after scrolling picks the
+        row the operator is actually looking at rather than the one that was
+        there before the scroll.
+        """
+        _, scroll_y = self.scroll_offset
+        index = scroll_y + offset.y
+        if 0 <= index < len(self._row_of_line):
+            return self._row_of_line[index]
+        return -1
+
+    def on_click(self, event) -> None:
+        """A click on a row activates that session; a click elsewhere focuses.
+
+        Both are useful and they are not the same gesture: the row is the
+        switch, and the empty space below the list is how the operator gives
+        the rail the keyboard so the wheel and the arrows reach it.
+        """
+        event.stop()
+        row = self._row_at(event.offset)
+        if 0 <= row < len(self.rows):
+            self.post_message(self.Selected(self.rows[row]))
+            return
+        self.focus()
+
+    def on_mouse_scroll_up(self, event) -> None:
+        event.stop()
+        self.scroll_up(animate=False)
+
+    def on_mouse_scroll_down(self, event) -> None:
+        event.stop()
+        self.scroll_down(animate=False)
+
+    def key_up(self) -> None:
+        self.scroll_up(animate=False)
+
+    def key_down(self) -> None:
+        self.scroll_down(animate=False)
+
+    def key_home(self) -> None:
+        self.scroll_home(animate=False)
+
+    def key_end(self) -> None:
+        self.scroll_end(animate=False)
+
+    class Selected(Message):
+        """A session row was clicked."""
+
+        def __init__(self, session) -> None:
+            super().__init__()
+            self.session = session
+
+    def apply_palette(self, palette: Palette) -> None:
+        self.palette = palette
+        self.render_sessions()
+
+    def on_mount(self) -> None:
+        self.render_sessions()

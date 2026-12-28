@@ -180,6 +180,10 @@ class HeaderBar(Horizontal):
         self.scope_text = "off"
         self.scope_ok = True
         self._focus_mode = False
+        #: The session the operator is typing into, or "" when there is only
+        #: one. Shown right after the wordmark so a background campaign is
+        #: never mistaken for the conversation on screen.
+        self.session = ""
         self.can_focus = False
 
     def set_scope(self, text: str, ok: bool) -> None:
@@ -199,6 +203,11 @@ class HeaderBar(Horizontal):
         self.mode = mode
         self.refresh_content()
 
+    def set_session(self, name: str) -> None:
+        """Name the session in the bar. Empty hides the field entirely."""
+        self.session = name or ""
+        self.refresh_content()
+
     def refresh_content(self) -> None:
         p = self.palette
         from ..config import MODES
@@ -210,6 +219,12 @@ class HeaderBar(Horizontal):
 
         head = Text()
         head.append("◈ ZIMZILLA", style=f"bold {p.primary}")
+        if self.session:
+            # The session name sits between the wordmark and the mode: it is
+            # the first thing that has to be right, because everything after it
+            # describes *that* session's route and mode.
+            head.append(*sep)
+            head.append(f"▤ {self.session}", style=f"bold {p.accent}")
         head.append(*sep)
         head.append(f"◆ {m.get('label', self.mode.upper())} ", style=mstyle)
         head.append(*sep)
@@ -410,6 +425,22 @@ class ChatPane(Vertical):
         self.clear_reasoning()
         self.card_finish()
         self.compact_finish()
+
+    def reflow(self) -> None:
+        """Re-render the transcript at the pane's current width.
+
+        Needed when the pane becomes visible again. ``RichLog`` bakes the render
+        width into every strip at write time, and a pane that is not on screen
+        has no width — so a turn that ran in a background session wrote its
+        blocks at a fallback width and they stay ragged until something forces
+        a re-render. ``RainRichLog`` keeps the renderables for exactly this, so
+        the reflow is a re-render rather than a redraw of stale strips.
+        """
+        try:
+            log = self.query_one("#transcript", RainRichLog)
+        except Exception:  # noqa: BLE001 - not mounted yet
+            return
+        log._schedule_reflow()
 
     # ---- live tool card ---------------------------------------------------
     def card_begin(self, name: str, args: dict, targets: list[str] | None = None) -> None:

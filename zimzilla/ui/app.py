@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import difflib
+import functools
+import inspect
 import shutil
 import textwrap
 import threading
@@ -19,7 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, keeps the import graph flat
 from rich.console import Group
 from rich.table import Table
 from rich.text import Text
-from textual import on, work
+from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -70,6 +72,7 @@ from .. import payload as payload_mod
 from .. import respan as rp_mod
 from .. import reverse as reverse_mod
 from .. import session as session_mod
+from .. import sessions as sessions_mod
 from .. import skills as skills_mod
 from .. import shodan as shodan_mod
 from .. import sources as sources_mod
@@ -93,7 +96,7 @@ from .markdown import markdown_renderable
 from .boot import BootScreen
 from .complete import CompletionPopup, _iter_files
 from .palette_cmd import CommandPalette, PaletteEntry
-from .rails import LoopRail, TelemetryRail, TodoRail
+from .rails import LoopRail, SessionRail, TelemetryRail, TodoRail
 from .web import WaveWeb
 from .suiteui import SuiteScreen
 from .widgets import (ChatPane, HeaderBar, ImagePane, PromptInput,
@@ -113,6 +116,58 @@ _HUNTING = "ZIM IS MAKING IT UNLIMITED - FINDING THE BEST PROXIES ..."
 #: without the baseline jitter that makes an ASCII spinner look like the line
 #: is being rewritten.
 _HUNT_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+def session_work(*, exclusive: bool = False, thread: bool = False,
+                 group: str = "") -> "Callable":
+    """``@work``, but the worker runs in the session that spawned it.
+
+    Textual's ``@work`` copies the *asyncio* context into the worker, which is
+    not enough here: the session a piece of work belongs to is decided by the
+    caller, and two turns started from two sessions must not share one. So the
+    decorator wraps the method in a shim that sets ``sessions.CURRENT`` to the
+    spawning session's uid before the body runs, and the body then reads
+    ``self.agent`` / ``self.busy`` / ``self.cfg`` as that session.
+
+    The group is suffixed with the session's uid for the same reason: Textual's
+    ``exclusive=True`` cancels the previous worker *in the same group*, and
+    without the suffix a turn in session 2 would cancel the turn in session 1.
+    A caller that names its own group (``group="see"``) keeps it, suffixed the
+    same way, so the two ``/see`` runs in two sessions do not cancel each other
+    either.
+
+    Thread workers get the same treatment. ``call_from_thread`` copies the
+    context into the callback it posts, so a UI update from a thread worker
+    lands in the right session too — measured, not assumed.
+    """
+    def decorator(method):
+        @functools.wraps(method)
+        def spawn(self, *args, **kwargs):
+            session = self.book.current()
+            uid = session.uid
+            base = group or "default"
+            name = f"{base}-s{uid}"
+
+            if inspect.iscoroutinefunction(method):
+                async def runner():
+                    with sessions_mod.in_session(uid):
+                        return await method(self, *args, **kwargs)
+            else:
+                def runner():
+                    with sessions_mod.in_session(uid):
+                        return method(self, *args, **kwargs)
+
+            return self.run_worker(
+                runner,
+                name=method.__name__,
+                group=name,
+                description=f"{method.__name__} (session {uid})",
+                exclusive=exclusive,
+                thread=thread,
+            )
+
+        return spawn
+
+    return decorator
 
 
 def _dedupe(items) -> list[str]:
@@ -1055,6 +1110,11 @@ HELP_GROUPS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
         ("/connect remove <name>", "remove a bridge or MCP entry"),
     ]),
     ("workspace", "WORKSPACE", "panes · sessions · parallel work", [
+        ("/new-session [name]", "open another conversation — its own agent, route and transcript"),
+        ("/sessions", "list the open sessions, what each is doing, and switch"),
+        ("/session <n|name>", "switch to a session by its row number or its name"),
+        ("/rename-session <name>", "name the session you are in"),
+        ("/close-session [n|name]", "close a session (the last one cannot be closed)"),
         ("/panes", "re-open this session under tmux — ctrl+b h/v split"),
         ("/zim-opencode", "open opencode behind a fresh rotating IP"),
         ("/save [name]", "write the session to disk"),
@@ -1194,16 +1254,34 @@ class ZimZillaApp(App):
     #left-rails > LoopRail, #left-rails > TodoRail {
         width: 100%;
     }
+    /* A session that is not on screen. A class rather than `widget.display`,
+       because an inline display beats every rule below it — including the
+       narrow and focus-mode rules that hide the rails, which would then stop
+       working the moment a second session existed. */
+    ChatPane.-sess-hidden, StatusBar.-sess-hidden, LoopRail.-sess-hidden,
+    TodoRail.-sess-hidden, TelemetryRail.-sess-hidden { display: none; }
+    /* The right column is a stack too: the telemetry rail on top, the session
+       list under it. Same reason as the left column — the two share one edge
+       against the transcript, so a drag on either resizes both. */
+    #right-rails {
+        width: 32;
+        height: 1fr;
+    }
+    #right-rails > TelemetryRail, #right-rails > SessionRail {
+        width: 100%;
+    }
     /* Below ~100 cols the rails are hidden by on_resize and the layout is
        today's two-pane shell. The transcript is never the thing that shrinks.
        The column goes with them: hiding only the rails would leave an empty
        column holding its width and the transcript would still be squeezed. */
     Screen.narrow LoopRail, Screen.narrow TodoRail, Screen.narrow TelemetryRail,
-    Screen.narrow #left-rails { display: none; }
+    Screen.narrow SessionRail,
+    Screen.narrow #left-rails, Screen.narrow #right-rails { display: none; }
     /* The focus toggle hides both rails and gives the whole row to the
        harness. The image/zim panes stay: they are content, not chrome. */
     Screen.focus-mode LoopRail, Screen.focus-mode TodoRail, Screen.focus-mode TelemetryRail,
-    Screen.focus-mode #left-rails { display: none; }
+    Screen.focus-mode SessionRail,
+    Screen.focus-mode #left-rails, Screen.focus-mode #right-rails { display: none; }
     /* ZimPane stays up on a narrow terminal: the operator opened it on
        purpose, and close/minimize/resize are how they put it away. */
     #bottom-dock {
@@ -1356,7 +1434,34 @@ class ZimZillaApp(App):
     def __init__(self, cfg: Config, term_bg: str | None = None,
                  term_colors: "TerminalColors | None" = None) -> None:
         super().__init__()
-        self.cfg = cfg
+        # ---- sessions -----------------------------------------------------
+        # The book owns the list and which one is active. `self.cfg`,
+        # `self.agent`, `self.busy` and the rest of the per-conversation state
+        # are properties that resolve through it (see the block below
+        # `__init__`), so a turn running in session 2 reads and writes session
+        # 2's state even while session 1 is the one on screen.
+        #
+        # The first session is built from the config the process was launched
+        # with, not a copy: `__main__` may have loaded a resumed conversation
+        # into `app.agent` before the first frame, and that has to land in the
+        # session the operator starts in.
+        self.book = sessions_mod.SessionBook()
+        self._boot_cfg = cfg
+        self._boot_session = self.book.new(cfg, name="main")
+        self._boot_session.hunt_stop = asyncio.Event()
+        # Inside a ZimZilla tmux pane the main session can message its peers.
+        # Outside one, there is no mailbox and the peer tools stay off.
+        from .. import panes as _panes
+        self._in_pane = _panes.current_session() is not None
+        self._boot_session.agent = Agent(
+            cfg,
+            permission_handler=self.request_permission,
+            can_peer=self._in_pane,
+            peer_inbox=self._drain_peer_inbox if self._in_pane else None,
+        )
+        #: The session whose widgets are on screen. Kept beside `book.active`
+        #: so a swap can tell whether anything actually changed.
+        self._shown_uid = self._boot_session.uid
         #: The terminal's own background, detected over OSC 11 by __main__. None
         #: on a terminal that does not answer, in which case the palette keeps
         #: its own black. Stored so /theme can re-skin onto the same colour.
@@ -1370,16 +1475,6 @@ class ZimZillaApp(App):
         self.palette = get_palette(cfg.theme, term_bg, colors=term_colors)
         self.theme_name = cfg.theme
         self.rain_on = cfg.rain
-        # Inside a ZimZilla tmux pane the main session can message its peers.
-        # Outside one, there is no mailbox and the peer tools stay off.
-        from .. import panes as _panes
-        self._in_pane = _panes.current_session() is not None
-        self.agent = Agent(
-            cfg,
-            permission_handler=self.request_permission,
-            can_peer=self._in_pane,
-            peer_inbox=self._drain_peer_inbox if self._in_pane else None,
-        )
         # The voice is a small local recap, not a model call. It is created
         # before the first turn so the launch greeting can use it.
         self._voice = voice_mod.Voice(enabled=self.cfg.voice,
@@ -1396,8 +1491,6 @@ class ZimZillaApp(App):
         self.skills = skills_mod.Selection(state_dir=self.cfg.state_dir)
         self._skills: list = []
         self._skills_note()
-        self._voice_facts: dict = {"tools": [], "files": [], "errors": 0}
-        self._voice_error = ""
         # While a modal (permission gate) is up, the prompt must be disabled so
         # approval keystrokes like "y" don't leak into it.
         self._modal_depth = 0
@@ -1406,67 +1499,205 @@ class ZimZillaApp(App):
         # so with /team's parallel workers two gated calls could otherwise stack
         # modals and leave the prompt permanently disabled.
         self._perm_lock = asyncio.Lock()
-        self.busy = False
-        self._cancelled = False
-        self._stream_buf = ""
         # The /zim-opencode hunt spinner. A UI-thread timer rather than a
         # worker callback: the worker blocks inside single socket calls for tens
         # of seconds, so an animation driven by its progress would freeze for
         # exactly the stretch the operator is waiting through.
         self._hunt_timer = None
         self._hunt_frame = 0
-        # The model's in-flight reasoning, when the endpoint forwards it. Held
-        # separately from `_stream_buf` because the two can both be non-empty
-        # (a model reasons, answers, then reasons again after a tool result),
-        # and because they commit to the transcript at different moments.
-        self._reason_buf = ""
-        # across successive 1s ticks — no separate timer, and no rate to report
-        # while nothing is streaming.
-        self._last_output_tokens = 0
-        # The prompt size of the most recent API call. That — not the session
-        # cumulative input total — is how full the context window actually is:
-        # the cumulative figure counts every turn's prompt and grows forever.
-        self._last_call_input = 0
         # The fast repaint timer for the compaction animation, or None when no
         # compaction is running. One timer for the whole app: started by the
         # `compacting` event, stopped when the panel closes itself.
         self._compact_timer = None
-        # Team workers' usage, carried into the bar on top of the main agent's
-        # own totals. _handle_event computes the bar from self.agent alone, so
-        # without this the synthesis turn would overwrite the bar and drop the
-        # workers' tokens and cost — the team's spend would vanish from view.
-        self._team_tokens: tuple[int, int, float] = (0, 0, 0.0)
-        # ---- /bug-hunt campaign state.
-        # The stop flag is created once and reused, so /stop-hunt can set it
-        # from the prompt while the hunt worker is mid-wave. _hunt_run is the
-        # live campaign (None when idle); _hunt_summary_queued is what
-        # /summary-hunt sets when it is asked for mid-run — the summary runs at
-        # the next wave boundary, because two turns streaming through the same
-        # transcript at once corrupts it.
-        self._hunt_stop = asyncio.Event()
-        self._hunt_run = None
-        self._hunt_summary_queued = False
-        #: The campaign directory of the last hunt *this session* started, kept
-        #: after `_hunt_run` is cleared at the end of the wave. `/summary-hunt`
-        #: and `/findings` prefer it over the newest-directory heuristic: the
-        #: operator asking for a report one line after a wave finished means
-        #: *that* wave, and on a machine with more than one campaign the
-        #: heuristic is a guess. Only a real `/ad` or `/bug-hunt` in this session
-        #: sets it, so it cannot point at a directory the operator did not just
-        #: run.
-        self._hunt_dir: Path | None = None
-        #: The target of the campaign in flight, kept past the run object's
-        #: clearing so the closing notice can name it.
-        self._hunt_target = ""
-        self._hunt_tokens: tuple[int, int, float] = (0, 0, 0.0)
-        #: The findings window, while it is open. Held so `/findings` toggles it
-        #: and so the hunt worker can push each new finding into it live.
-        self._findings_panel: FindingsPanel | None = None
         # `/phish` events arrive on the HTTP thread. The queue is the only
         # crossing: the 0.25s rail tick drains it onto ZimPane on the UI
         # thread. A lock is enough — these are tiny dicts, not renderables.
         self._phish_events: list[dict] = []
         self._phish_q_lock = threading.Lock()
+
+    # ---- per-session state ------------------------------------------------
+    # Everything below belongs to ONE conversation, and is reached through the
+    # session book rather than held on the app. That indirection is the whole
+    # feature: a turn running in session 2 reads and writes session 2's agent,
+    # busy flag and buffers even while session 1 is the one on screen, because
+    # the worker set `sessions.CURRENT` to its own uid when it was spawned.
+    #
+    # The properties are deliberately thin — a get and a set on the session
+    # object — so the ~1300 existing `self.agent` / `self.busy` / `self.cfg`
+    # reads in this file keep working unchanged and keep meaning "the session
+    # this code is running in".
+    @property
+    def _sess(self):
+        """The session the calling task belongs to."""
+        return self.book.current()
+
+    @property
+    def cfg(self) -> Config:
+        return self._sess.cfg
+
+    @cfg.setter
+    def cfg(self, value: Config) -> None:
+        self._sess.cfg = value
+
+    @property
+    def agent(self) -> Agent:
+        return self._sess.agent
+
+    @agent.setter
+    def agent(self, value: Agent) -> None:
+        self._sess.agent = value
+
+    @property
+    def busy(self) -> bool:
+        return self._sess.busy
+
+    @busy.setter
+    def busy(self, value: bool) -> None:
+        self._sess.busy = value
+
+    @property
+    def _cancelled(self) -> bool:
+        return self._sess.cancelled
+
+    @_cancelled.setter
+    def _cancelled(self, value: bool) -> None:
+        self._sess.cancelled = value
+
+    @property
+    def _stream_buf(self) -> str:
+        return self._sess.stream_buf
+
+    @_stream_buf.setter
+    def _stream_buf(self, value: str) -> None:
+        self._sess.stream_buf = value
+
+    @property
+    def _reason_buf(self) -> str:
+        return self._sess.reason_buf
+
+    @_reason_buf.setter
+    def _reason_buf(self, value: str) -> None:
+        self._sess.reason_buf = value
+
+    @property
+    def _last_call_input(self) -> int:
+        return self._sess.last_call_input
+
+    @_last_call_input.setter
+    def _last_call_input(self, value: int) -> None:
+        self._sess.last_call_input = value
+
+    @property
+    def _last_output_tokens(self) -> int:
+        return self._sess.last_output_tokens
+
+    @_last_output_tokens.setter
+    def _last_output_tokens(self, value: int) -> None:
+        self._sess.last_output_tokens = value
+
+    @property
+    def _team_tokens(self) -> tuple[int, int, float]:
+        return self._sess.team_tokens
+
+    @_team_tokens.setter
+    def _team_tokens(self, value: tuple[int, int, float]) -> None:
+        self._sess.team_tokens = value
+
+    @property
+    def _hunt_tokens(self) -> tuple[int, int, float]:
+        return self._sess.hunt_tokens
+
+    @_hunt_tokens.setter
+    def _hunt_tokens(self, value: tuple[int, int, float]) -> None:
+        self._sess.hunt_tokens = value
+
+    @property
+    def _hunt_stop(self):
+        return self._sess.hunt_stop
+
+    @_hunt_stop.setter
+    def _hunt_stop(self, value) -> None:
+        self._sess.hunt_stop = value
+
+    @property
+    def _hunt_run(self):
+        return self._sess.hunt_run
+
+    @_hunt_run.setter
+    def _hunt_run(self, value) -> None:
+        self._sess.hunt_run = value
+
+    @property
+    def _hunt_summary_queued(self) -> bool:
+        return self._sess.hunt_summary_queued
+
+    @_hunt_summary_queued.setter
+    def _hunt_summary_queued(self, value: bool) -> None:
+        self._sess.hunt_summary_queued = value
+
+    @property
+    def _hunt_dir(self) -> Path | None:
+        return self._sess.hunt_dir
+
+    @_hunt_dir.setter
+    def _hunt_dir(self, value: Path | None) -> None:
+        self._sess.hunt_dir = value
+
+    @property
+    def _hunt_target(self) -> str:
+        return self._sess.hunt_target
+
+    @_hunt_target.setter
+    def _hunt_target(self, value: str) -> None:
+        self._sess.hunt_target = value
+
+    @property
+    def _findings_panel(self):
+        return self._sess.findings_panel
+
+    @_findings_panel.setter
+    def _findings_panel(self, value) -> None:
+        self._sess.findings_panel = value
+
+    @property
+    def _voice_facts(self) -> dict:
+        return self._sess.voice_facts
+
+    @_voice_facts.setter
+    def _voice_facts(self, value: dict) -> None:
+        self._sess.voice_facts = value
+
+    @property
+    def _voice_error(self) -> str:
+        return self._sess.voice_error
+
+    @_voice_error.setter
+    def _voice_error(self, value: str) -> None:
+        self._sess.voice_error = value
+
+    @property
+    def _turn_started(self) -> float:
+        return self._sess.turn_started
+
+    @_turn_started.setter
+    def _turn_started(self, value: float) -> None:
+        self._sess.turn_started = value
+
+    @property
+    def _usage_before(self):
+        return self._sess.usage_before
+
+    @_usage_before.setter
+    def _usage_before(self, value) -> None:
+        self._sess.usage_before = value
+
+    @property
+    def _usage_source(self) -> str:
+        return self._sess.usage_source
+
+    @_usage_source.setter
+    def _usage_source(self, value: str) -> None:
+        self._sess.usage_source = value
 
     # ---- compose ----------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -1477,22 +1708,50 @@ class ZimZillaApp(App):
         yield HeaderBar(self.palette, self.cfg.display_model, str(self.cfg.workdir),
                         self.cfg.unsafe, self.theme_name, mode=self.cfg.mode)
         with Horizontal(id="main"):
+            # One set of per-session widgets per session, all mounted, only the
+            # active session's shown. Mounting them all rather than swapping
+            # content is what makes a background turn safe: it writes to its own
+            # transcript, its own rail and its own status bar, and nothing it
+            # does can reach the session the operator is looking at.
             with Vertical(id="left-rails", classes="-rail-column"):
-                yield LoopRail(self.palette)
-                yield TodoRail(self.palette)
-            yield ChatPane(self.palette, rain=self.rain_on)
+                for session in self.book:
+                    yield LoopRail(self.palette, classes=self._sess_class(session))
+                    yield TodoRail(self.palette, classes=self._sess_class(session))
+            for session in self.book:
+                yield ChatPane(self.palette, rain=self.rain_on,
+                               classes=self._sess_class(session))
             yield ImagePane(self.palette)
             yield RCEPane(self.palette)
             yield PentestPane(self.palette)
             yield ZimPane(self.palette)
-            yield TelemetryRail(self.palette, total_context=self.cfg.context_window)
+            with Vertical(id="right-rails", classes="-rail-column"):
+                for session in self.book:
+                    yield TelemetryRail(self.palette,
+                                        total_context=session.cfg.context_window,
+                                        classes=self._sess_class(session))
+                # The session list is the one widget that is not per-session:
+                # it is the list *of* sessions, and it sits under the telemetry
+                # column so the operator can see what is running while they
+                # read the numbers for the one they are in.
+                yield SessionRail(self.palette, id="session-rail")
         with Vertical(id="bottom-dock"):
             popup = CompletionPopup(self.palette, id="complete")
             popup.base_url = self.cfg.base_url
             yield popup
-            yield StatusBar(self.palette)
+            for session in self.book:
+                yield StatusBar(self.palette, classes=self._sess_class(session))
             yield PromptInput(placeholder="❯ message ZimZilla…   ( / commands · @ files · ^K palette )",
                               id="input")
+
+    @staticmethod
+    def _sess_class(session) -> str:
+        """The CSS class that ties a widget to its session.
+
+        One class per session rather than an id: the widgets are of different
+        types and live in three different containers, and a class is what lets
+        the app show and hide a whole session's set with one call.
+        """
+        return f"sess-{session.uid}"
 
     def on_mount(self) -> None:
         self.title = "ZIMZILLA"
@@ -1503,9 +1762,148 @@ class ZimZillaApp(App):
         except Exception:
             pass
 
+        # Bind each session to the widgets that were just mounted for it, then
+        # show only the active one. Doing it here rather than in compose is
+        # what lets a session created later mount its own set and be bound the
+        # same way — see `_mount_session_widgets`.
+        for session in self.book:
+            self._bind_session_widgets(session)
+        self._show_session(self.book.shown(), first=True)
+        self._refresh_session_rail()
+
         self.push_screen(
             BootScreen(self.palette, self._boot_checks(), self._boot_done, rain=self.cfg.boot_rain)
         )
+
+    # ---- session widgets --------------------------------------------------
+    def _bind_session_widgets(self, session) -> None:
+        """Point a session at the widgets carrying its class.
+
+        Every per-session widget is mounted with ``sess-<uid>`` on it, so the
+        lookup is by class rather than by position: a session created at
+        runtime mounts its set at the end of each container and is bound by the
+        same call, with no index arithmetic to get wrong.
+        """
+        cls = self._sess_class(session)
+        try:
+            session.chat = self.query_one(f"ChatPane.{cls}", ChatPane)
+        except Exception:  # noqa: BLE001 - not mounted yet
+            session.chat = None
+        try:
+            session.bar = self.query_one(f"StatusBar.{cls}", StatusBar)
+        except Exception:  # noqa: BLE001
+            session.bar = None
+        try:
+            session.loop = self.query_one(f"LoopRail.{cls}", LoopRail)
+        except Exception:  # noqa: BLE001
+            session.loop = None
+        try:
+            session.todo = self.query_one(f"TodoRail.{cls}", TodoRail)
+        except Exception:  # noqa: BLE001
+            session.todo = None
+        try:
+            session.tele = self.query_one(f"TelemetryRail.{cls}", TelemetryRail)
+        except Exception:  # noqa: BLE001
+            session.tele = None
+
+    def _show_session(self, session, first: bool = False) -> None:
+        """Put *session*'s widgets on screen and take the others off.
+
+        ``display`` rather than unmounting: a background session keeps its
+        transcript, its rail state and its scroll position, and a turn running
+        in it keeps writing to widgets that are simply not being painted. That
+        is the difference between switching sessions and restarting one.
+        """
+        for other in self.book:
+            hidden = other.uid != session.uid
+            for widget in (other.chat, other.bar, other.loop, other.todo,
+                           other.tele):
+                if widget is None:
+                    continue
+                try:
+                    widget.set_class(hidden, "-sess-hidden")
+                except Exception:  # noqa: BLE001 - tearing down
+                    pass
+        self._shown_uid = session.uid
+        # The findings window is a modal, so only one can be up at a time. If
+        # the session being left has one open, take it down: leaving it up
+        # would show one session's findings over another session's transcript.
+        for other in self.book:
+            if other.uid == session.uid or other.findings_panel is None:
+                continue
+            try:
+                other.findings_panel.dismiss(None)
+            except Exception:  # noqa: BLE001
+                pass
+            other.findings_panel = None
+        # A pane that was hidden had no width, so anything written to it while
+        # it was in the background was rendered at a fallback width. Re-render
+        # it now that it has a real one.
+        if session.chat is not None:
+            try:
+                session.chat.reflow()
+            except Exception:  # noqa: BLE001 - tearing down
+                pass
+        # The header names the session the operator is typing into, so a
+        # background campaign is never mistaken for the one on screen.
+        try:
+            header = self.query_one(HeaderBar)
+            header.set_session(session.label if len(self.book) > 1 else "")
+            header.set_model(session.cfg.display_model)
+            header.set_mode(session.cfg.mode)
+        except Exception:  # noqa: BLE001
+            pass
+        if not first:
+            # `_sync_rails` pushes the *calling task's* session, which is right
+            # for a turn updating its own rail and wrong here: this runs in the
+            # worker that spawned the switch, so it would push the numbers of
+            # the session being left into the rail of the one now on screen.
+            with sessions_mod.in_session(session.uid):
+                self._sync_rails()
+            self._refresh_session_rail()
+
+    def _refresh_session_rail(self) -> None:
+        """Repaint the session list from the book.
+
+        The marked row is the one *on screen*, not the calling task's session:
+        this is called from a worker that may belong to a different session
+        than the one it just switched to, and marking the worker's own session
+        would light the wrong row.
+        """
+        try:
+            rail = self.query_one("#session-rail", SessionRail)
+        except Exception:  # noqa: BLE001 - before compose, or tearing down
+            return
+        rail.set_sessions(list(self.book), self.book.shown().uid)
+
+    def on_session_rail_selected(self, event) -> None:
+        """A row in the session list was clicked."""
+        self._switch_session(event.session)
+
+    def _switch_session(self, session) -> None:
+        """Make *session* the one on screen. Does not stop anything running.
+
+        Every "which session" question in here is asked of the book's active
+        index rather than of ``self.book.current()``. This method is reached
+        from a ``@session_work`` worker (``_mount_and_show``), which runs with
+        ``CURRENT`` set to the session that *spawned* it — so ``current()``
+        would answer the session being left, the guard below would compare the
+        target against itself, and the switch would silently do nothing.
+        """
+        if session is None or session.uid == self.book.shown().uid:
+            return
+        self.book.activate(session)
+        self._show_session(session)
+        # The confirmation belongs in the transcript the operator is now
+        # looking at, so it is written with CURRENT pointed at the new session.
+        with sessions_mod.in_session(session.uid):
+            self._sys_line(
+                f"session {self.book.position(session)} — {session.label} "
+                f"({session.summary()})", ok=True)
+        try:
+            self.query_one("#input", Input).focus()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _copy_selection(self, text: str) -> None:
         """Put *text* on the clipboard. Never fatal — a headless or
@@ -1518,7 +1916,7 @@ class ZimZillaApp(App):
         except Exception:
             return
         try:
-            bar = self.query_one(StatusBar)
+            bar = self._status_bar()
             n = len(text)
             bar.set_activity(f"copied {n} char{'s' if n != 1 else ''}", busy=False)
             bar.render_bar()
@@ -1623,7 +2021,7 @@ class ZimZillaApp(App):
         # border and scrollbars keep the default green under --theme amber/cyan.
         self._apply_palette()
         # Seed the status bar so it reflects the configured model from the start.
-        bar = self.query_one(StatusBar)
+        bar = self._status_bar()
         bar.model = self.cfg.display_model
         bar.render_bar()
         self.query_one(HeaderBar).set_scope(
@@ -1647,7 +2045,7 @@ class ZimZillaApp(App):
         # is what turns "it just errors" into "I have one thing to do".
         missing = self.agent.missing_credential()
         if missing:
-            self.query_one(ChatPane).write_block(R.setup_block(missing, self.palette))
+            self._chat_pane().write_block(R.setup_block(missing, self.palette))
         # The split is a deliberate weakening on upgrade, so it is said out
         # loud in the transcript too — not just the boot checks, which scroll
         # away the moment the first prompt is typed.
@@ -1812,7 +2210,7 @@ class ZimZillaApp(App):
         if not pairs:
             return
         p = self.palette
-        chat = self.query_one(ChatPane)
+        chat = self._chat_pane()
         chat.write_block(
             R.warning_block(
                 f"resumed — {len(pairs)} message(s) from before the relaunch",
@@ -1890,22 +2288,21 @@ class ZimZillaApp(App):
 
         mark = splash_mark(self.palette, model=self.cfg.display_model,
                            base_url=self.cfg.base_url)
-        self.query_one(ChatPane).write_block(Align.center(mark))
+        self._chat_pane().write_block(Align.center(mark))
 
     # ---- timers -----------------------------------------------------------
-    def _status_bar(self) -> StatusBar | None:
-        try:
-            return self.query_one(StatusBar)
-        except Exception:
-            # Interval timers can fire while a screen is being swapped or the
-            # app is tearing down; a missing bar is never fatal.
-            return None
-
+    # The timers walk *every* session, not just the one on screen. A background
+    # turn is still a turn: its wheel has to keep turning, its waveform has to
+    # keep sampling and its loop node has to keep breathing, or switching to it
+    # mid-run would show a frozen bar and a flat graph for work that is very
+    # much alive. Each session's widgets are its own, so this is a loop over
+    # the book rather than a second timer per session.
     def _tick_status(self) -> None:
-        bar = self._status_bar()
-        if bar is not None:
-            bar.render_bar()
-        self._sample_throughput()
+        for session in self.book:
+            bar = session.bar
+            if bar is not None:
+                bar.render_bar()
+            self._sample_throughput(session)
 
     def _tick_spin(self) -> None:
         """Advance the busy wheel one frame. Idle ticks do no work at all.
@@ -1915,56 +2312,72 @@ class ZimZillaApp(App):
         changing every few seconds — which is what "frozen" looks like even
         when the request is healthy.
         """
-        bar = self._status_bar()
-        if bar is not None:
-            bar.tick_spin()
+        for session in self.book:
+            bar = session.bar
+            if bar is not None:
+                bar.tick_spin()
 
-    def _sample_throughput(self) -> None:
-        """Feed the waveform a tokens-per-second sample from the token delta.
+    def _sample_throughput(self, session=None) -> None:
+        """Feed a session's waveform a tokens-per-second sample.
 
         Sampled on the existing 1s status tick rather than a timer of its own:
         the delta over one second *is* the rate, so a second timer would only
         measure the same thing more often.
         """
-        now = self.agent.session_output_tokens
-        delta = max(0, now - self._last_output_tokens)
-        self._last_output_tokens = now
-        if not self.busy:
+        session = session or self._sess
+        agent = session.agent
+        if agent is None:
+            return
+        now = agent.session_output_tokens
+        delta = max(0, now - session.last_output_tokens)
+        session.last_output_tokens = now
+        if not session.busy:
             return
         try:
-            self.query_one(TelemetryRail).push_wave(float(delta))
+            if session.tele is not None:
+                session.tele.push_wave(float(delta))
         except Exception:
             pass
 
     # ---- rails ------------------------------------------------------------
     def _tick_rails(self) -> None:
         """0.25s heartbeat: the loop node breathes, the live card's clock runs."""
-        try:
-            self.query_one(LoopRail).tick_pulse()
-        except Exception:
-            return
-        try:
-            self.query_one(ChatPane).card_tick()
-        except Exception:
-            pass
+        for session in self.book:
+            if session.loop is not None:
+                try:
+                    session.loop.tick_pulse()
+                except Exception:  # noqa: BLE001 - a rail tick must not raise
+                    pass
+            if session.chat is not None:
+                try:
+                    session.chat.card_tick()
+                except Exception:  # noqa: BLE001
+                    pass
         self._drain_phish()
 
     def _sync_rails(self) -> None:
         """Push the agent's session totals into the rails.
 
         Called at boot and after every turn — anywhere the numbers change
-        without an event to carry them.
+        without an event to carry them. Pushes the *calling task's* session, so
+        a background turn updates its own rail rather than the one on screen.
         """
-        try:
-            rail = self.query_one(TelemetryRail)
-            loop = self.query_one(LoopRail)
-        except Exception:
+        rail = self._telemetry_rail()
+        loop = self._loop_rail()
+        if rail is None and loop is None:
             return
         a = self.agent
-        rail.set_cost(a.session_cost, a.session_input_tokens, a.session_output_tokens)
-        window = a.context_window()
-        rail.set_context(self._last_call_input, window, a.compact_threshold(window))
-        loop.set_counters(a.turn_count, self.query_one(StatusBar).iterations)
+        if a is None:
+            return
+        if rail is not None:
+            rail.set_cost(a.session_cost, a.session_input_tokens,
+                          a.session_output_tokens)
+            window = a.context_window()
+            rail.set_context(self._last_call_input, window,
+                             a.compact_threshold(window))
+        if loop is not None:
+            bar = self._status_bar()
+            loop.set_counters(a.turn_count, bar.iterations if bar else 0)
 
     def on_button_pressed(self, event) -> None:
         if getattr(getattr(event, "button", None), "id", "") == "focus-toggle":
@@ -1991,7 +2404,7 @@ class ZimZillaApp(App):
         self._rce_attach_subscription()
         self._rce_run_operator_command(command)
 
-    @work(exclusive=False, thread=True)
+    @session_work(exclusive=False, thread=True)
     def _rce_run_operator_command(self, command: str) -> None:
         """Execute an operator command off the UI thread."""
         manager = self._rce_manager()
@@ -2029,17 +2442,23 @@ class ZimZillaApp(App):
             screen.remove_class("narrow")
 
     def _flash_cursor(self) -> None:
-        if not self.busy:
-            return
-        try:
-            chat = self.query_one(ChatPane)
-        except Exception:
-            return
-        chat.flash_cursor()
-        if self._stream_buf:
-            chat.set_stream(self._stream_buf)
-        if self._reason_buf:
-            chat.set_reasoning(self._reason_buf)
+        """Blink the live cursor in every session that is streaming.
+
+        Every session, not just the visible one: a background turn's cursor is
+        what tells the operator, when they switch to it, that it is still
+        arriving rather than stuck.
+        """
+        for session in self.book:
+            if not session.busy or session.chat is None:
+                continue
+            try:
+                session.chat.flash_cursor()
+                if session.stream_buf:
+                    session.chat.set_stream(session.stream_buf)
+                if session.reason_buf:
+                    session.chat.set_reasoning(session.reason_buf)
+            except Exception:  # noqa: BLE001 - a paint tick must not raise
+                pass
 
     async def _verb_spinner(self) -> None:
         """Rotate the hacker verb while the wheel turns at ``SPIN_TICK``.
@@ -2099,22 +2518,30 @@ class ZimZillaApp(App):
         self._compact_timer = None
 
     def _compact_frame_tick(self) -> None:
-        """One frame of the compaction animation: panel, rail sweep, status."""
-        try:
-            chat = self.query_one(ChatPane)
-        except Exception:  # noqa: BLE001 - shutting down
-            self._stop_compact_animation()
-            return
-        alive = chat.compact_tick()
-        tele = self._telemetry_rail()
-        if tele is not None:
-            tele.tick_context()
-        bar = self._status_bar()
-        if bar is not None:
-            bar.tick_compaction()
+        """One frame of the compaction animation: panel, rail sweep, status.
+
+        Walks every session for the same reason the other timers do — a
+        compaction in a background session is still a compaction, and its panel
+        has to be finished by the time the operator switches to it. The timer
+        stops when *no* session has one running.
+        """
+        alive = False
+        for session in self.book:
+            chat = session.chat
+            if chat is None:
+                continue
+            try:
+                if chat.compact_active:
+                    alive = chat.compact_tick() or alive
+                if session.tele is not None:
+                    session.tele.tick_context()
+                if session.bar is not None:
+                    session.bar.tick_compaction()
+            except Exception:  # noqa: BLE001 - shutting down
+                continue
         if not alive:
-            # The panel has closed (or never opened): nothing left to paint, so
-            # the timer stops itself rather than spinning for the session.
+            # Every panel has closed (or never opened): nothing left to paint,
+            # so the timer stops itself rather than spinning for the session.
             self._stop_compact_animation()
 
     # ---- input ------------------------------------------------------------
@@ -2185,7 +2612,7 @@ class ZimZillaApp(App):
         self._run_turn(self._expand_at_refs(text))
 
     # ---- turn worker ------------------------------------------------------
-    @work(exclusive=True)
+    @session_work(exclusive=True)
     async def _run_turn(
         self,
         text: str,
@@ -2196,8 +2623,13 @@ class ZimZillaApp(App):
         image_paths: list[str] | None = None,
     ) -> None:
         p = self.palette
-        chat = self.query_one(ChatPane)
-        bar = self.query_one(StatusBar)
+        chat = self._chat_pane()
+        bar = self._status_bar()
+        if chat is None or bar is None:
+            # The session was closed while this turn was being scheduled. There
+            # is no transcript to write to and no bar to drive, so the turn is
+            # dropped rather than raising out of a worker.
+            return
 
         self.busy = True
         self._cancelled = False
@@ -2269,7 +2701,8 @@ class ZimZillaApp(App):
                 loop.set_stage("idle")
                 loop.set_counters(self.agent.turn_count, bar.iterations)
             self._sync_rails()
-            self._set_rain(self.rain_on)
+            self._set_rain(self.rain_on and not any(
+                other.busy for other in self.book))
             self._voice_recap(cancelled=self._cancelled)
             self._discord.set_activity("Idle", self.cfg.display_model)
             if self._cancelled:
@@ -2296,10 +2729,14 @@ class ZimZillaApp(App):
 
     async def _handle_event(self, ev: dict) -> None:
         p = self.palette
-        chat = self.query_one(ChatPane)
-        bar = self.query_one(StatusBar)
+        chat = self._chat_pane()
+        bar = self._status_bar()
         loop = self._loop_rail()
         tele = self._telemetry_rail()
+        if chat is None or bar is None:
+            # The session was closed mid-turn. Its widgets are gone, so there
+            # is nothing to paint — the turn unwinds on the next event.
+            return
         etype = ev["type"]
 
         if etype == "thinking":
@@ -2740,7 +3177,7 @@ class ZimZillaApp(App):
             t.append(f"   last: {self._voice.last_error[:120]}",
                      style=self.palette.amber)
         t.append("\n")
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _discord_status(self, *, verbose: bool = True) -> None:
         d = self._discord
@@ -2766,7 +3203,7 @@ class ZimZillaApp(App):
             t.append("  logo: ", style=f"bold {p.accent}")
             t.append(str(discord_mod.LOGO) + "  (512x512 PNG)\n",
                      style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _discord_setup_text(self) -> None:
         p = self.palette
@@ -2789,7 +3226,7 @@ class ZimZillaApp(App):
             "link or read your account. No token is stored, only the app id.",
         ):
             t.append(line + "\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _cmd_discord_rpc(self, args) -> None:
         """/discord-rpc [id|on|off|asset|logo] — Rich Presence for this session."""
@@ -3115,7 +3552,7 @@ class ZimZillaApp(App):
         """
         self._pentest_pump_worker()
 
-    @work(exclusive=False, thread=True, group="pentest-pump")
+    @session_work(exclusive=False, thread=True, group="pentest-pump")
     def _pentest_pump_worker(self) -> None:
         session = self._pentest_session()
         if session is None or not session.alive:
@@ -3125,7 +3562,7 @@ class ZimZillaApp(App):
         except Exception:  # noqa: BLE001 - a closed session is not an error
             pass
 
-    @work(exclusive=False, thread=True, group="pentest-operator")
+    @session_work(exclusive=False, thread=True, group="pentest-operator")
     def _pentest_operator(self, action: str, **kw) -> None:
         """Run an operator action off the UI thread.
 
@@ -3199,7 +3636,7 @@ class ZimZillaApp(App):
         self._sys_line(f"opening {clean} in the shared pentest browser…")
         self._pentest_open_worker(clean)
 
-    @work(exclusive=True, thread=True, group="pentest-open")
+    @session_work(exclusive=True, thread=True, group="pentest-open")
     def _pentest_open_worker(self, url: str) -> None:
         """The blocking half: open the page, then hand it back to the UI."""
         session = self._pentest_session()
@@ -3234,7 +3671,7 @@ class ZimZillaApp(App):
             self._pentest_open_failed("the browser did not return a page")
             return
         p = self.palette
-        chat = self.query_one(ChatPane)
+        chat = self._chat_pane()
         t = Text()
         t.append("  ◈ BROWSER   ", style=f"bold {p.accent}")
         t.append((result.get("title") or "(no title)")[:110] + "\n",
@@ -3288,22 +3725,43 @@ class ZimZillaApp(App):
             ok=True)
 
     # ---- rails helpers ----------------------------------------------------
+    # Each returns the rail belonging to the *calling task's* session, so a
+    # background turn updates its own rail rather than the one on screen.
     def _loop_rail(self) -> LoopRail | None:
-        try:
-            return self.query_one(LoopRail)
-        except Exception:
-            return None
+        return self._sess.loop
 
     def _telemetry_rail(self) -> TelemetryRail | None:
-        try:
-            return self.query_one(TelemetryRail)
-        except Exception:
-            return None
+        return self._sess.tele
 
     def _todo_rail(self) -> TodoRail | None:
+        return self._sess.todo
+
+    def _chat_pane(self) -> ChatPane | None:
+        """The transcript of the calling task's session.
+
+        Falls back to a plain query when the session has not been bound yet —
+        which is the window between ``compose`` and ``on_mount``, and the
+        teardown window where a widget is gone. The fallback keeps the old
+        behaviour (``NoMatches`` out of a paint tick, caught by the callers
+        that already guarded for it) rather than turning it into an
+        ``AttributeError`` on ``None``.
+        """
+        pane = self._sess.chat
+        if pane is not None:
+            return pane
         try:
-            return self.query_one(TodoRail)
-        except Exception:
+            return self.query_one(ChatPane)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _status_bar(self) -> StatusBar | None:
+        """The status bar of the calling task's session."""
+        bar = self._sess.bar
+        if bar is not None:
+            return bar
+        try:
+            return self.query_one(StatusBar)
+        except Exception:  # noqa: BLE001
             return None
 
     def _file_for(self, name: str, args: dict) -> str:
@@ -3373,7 +3831,7 @@ class ZimZillaApp(App):
         t.append(" out tok  ·  ", style=p.dim)
         t.append(f"${ev['cost']:.4f}", style=p.accent)
         t.append(f"  ·  {ev['model']}", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     # ---- permission gate --------------------------------------------------
     async def request_permission(self, name, args, preview):
@@ -3441,7 +3899,10 @@ class ZimZillaApp(App):
         else:
             t.append("  · ", style=p.dim)
             t.append(message, style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        pane = self._chat_pane()
+        if pane is None:
+            return
+        pane.write_block(t)
 
     # ---- slash commands ---------------------------------------------------
     #: Commands that answer even while the harness is busy. These are the ones
@@ -3452,6 +3913,13 @@ class ZimZillaApp(App):
     BUSY_OK = frozenset({
         "help", "cost", "scope", "mode", "model",
         "stop-hunt", "summary-hunt", "findings", "exit", "quit",
+        # The session commands are here because they are how the operator
+        # escapes a busy session: `/sessions` to see what is running,
+        # `/session 2` to work somewhere else while it finishes, and
+        # `/new-session` to start a second engagement. None of them touches the
+        # running turn — they change which session the *prompt* is talking to.
+        "sessions", "session", "new-session", "rename-session",
+        "close-session",
         # `report-bug-hunt` is here so its *own* refusal is the one the operator
         # reads. It cannot run mid-wave — a report built from half a wave
         # under-counts — but the gate's generic "harness is busy" points at
@@ -3632,6 +4100,11 @@ class ZimZillaApp(App):
             "summary-hunt": lambda a: self._cmd_summary_hunt(a),
             "findings": lambda a: self._cmd_findings(a),
             "report-bug-hunt": lambda a: self._cmd_report_bug_hunt(a),
+            "new-session": lambda a: self._cmd_new_session(a),
+            "sessions": lambda a: self._cmd_sessions(a),
+            "session": lambda a: self._cmd_session(a),
+            "rename-session": lambda a: self._cmd_rename_session(a),
+            "close-session": lambda a: self._cmd_close_session(a),
             "panes": lambda a: self._cmd_panes(a),
             "reverse-engineer": lambda a: self._cmd_reverse_engineer(a),
             "reverse-engineer-tools": lambda a: self._cmd_reverse_engineer_tools(a),
@@ -3774,7 +4247,7 @@ class ZimZillaApp(App):
                 return
 
         try:
-            width = self.query_one(ChatPane).content_size.width or 80
+            width = self._chat_pane().content_size.width or 80
         except Exception:  # noqa: BLE001 - a help screen must still render
             width = 80
 
@@ -3797,7 +4270,7 @@ class ZimZillaApp(App):
         # enough room at once; the stacked form keeps the description readable
         # by putting it underneath, indented past the command.
         if width < 70:
-            self.query_one(ChatPane).write_block(
+            self._chat_pane().write_block(
                 Group(head, _help_stacked(groups, self.cfg.mode, width, p)))
             return
 
@@ -3851,7 +4324,7 @@ class ZimZillaApp(App):
                  style=p.dim),
         )
 
-        self.query_one(ChatPane).write_block(Group(head, table))
+        self._chat_pane().write_block(Group(head, table))
 
     def _cmd_mode(self, args) -> None:
         p = self.palette
@@ -3874,7 +4347,7 @@ class ZimZillaApp(App):
                 t.append("\n  following  ", style=p.dim)
                 t.append(str(src) + "\n", style=p.primary)
             t.append("\n  usage: /mode <name>\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
         name = args[0].lower()
         if name not in MODES:
@@ -3927,7 +4400,7 @@ class ZimZillaApp(App):
             self._sys_line(f"mode → {MODES[name]['label']} ({MODES[name]['blurb']})", ok=True)
 
     def _cmd_clear(self, args=None) -> None:
-        self.query_one(ChatPane).clear()
+        self._chat_pane().clear()
         self.agent.clear()
         tele = self._telemetry_rail()
         if tele is not None:
@@ -4273,7 +4746,7 @@ class ZimZillaApp(App):
                     " — /prismrouter-models lists the whole catalog; every "
                     "model is free\n",
                     style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
         name = args[0]
         # Every hosted gateway's list is FETCHED, so a cold cache leaves `models`
@@ -4600,8 +5073,8 @@ class ZimZillaApp(App):
         self.cfg.model = name
         self.agent.set_model(name)
         self.query_one(HeaderBar).set_model(self.cfg.display_model)
-        self.query_one(StatusBar).model = self.cfg.display_model
-        self.query_one(StatusBar).render_bar()
+        self._status_bar().model = self.cfg.display_model
+        self._status_bar().render_bar()
         # Remember the choice when it is an AntSeed pin. Nothing else in the
         # TUI persists a model, because every other source's model name is a
         # plain string the catalog can hand back — but an AntSeed free model is
@@ -4828,7 +5301,7 @@ class ZimZillaApp(App):
             t.append(value + "\n", style=p.primary)
         t.append(f"  {'session total':<18}", style=p.dim)
         t.append(f"${a.session_cost:.4f}\n", style=f"bold {p.accent}")
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _cmd_todos(self, args=None) -> None:
         """Show the model's todo list — what it is working on and what is done."""
@@ -4848,7 +5321,7 @@ class ZimZillaApp(App):
                 if item.get("note"):
                     t.append(f" — {item['note']}", style=p.dim)
                 t.append("\n")
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _cmd_rce(self, args=None) -> None:
         """Show or toggle the remote shell pane.
@@ -4879,7 +5352,7 @@ class ZimZillaApp(App):
                 t.append(f"  {s.get('kind', '?')}  {s.get('target', '')}",
                          style=p.dim)
                 t.append("\n")
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
         if pane is None:
             self._sys_line("rce pane is not available in this layout", warn=True)
@@ -4935,7 +5408,7 @@ class ZimZillaApp(App):
                 t.append(f"  · requirements.txt changed — re-run ./setup.sh to refresh the venv\n",
                          style=p.dim)
             t.append("\n  restarting on the new code…\n", style=p.primary)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             # Re-exec so the new code is what runs from here on.
             import os, sys
             from . import __main__ as __main_mod
@@ -4946,7 +5419,7 @@ class ZimZillaApp(App):
             os.execv(sys.executable, [sys.executable, "-m", "zimzilla", *raw_argv])
             return
 
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _record_usage(self) -> None:
         before = getattr(self, "_usage_before", None)
@@ -4987,7 +5460,7 @@ class ZimZillaApp(App):
             t.append("  no completed turns recorded yet — run a turn, then "
                      "come back\n", style=p.dim)
             t.append("  /usage reset clears the ledger\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
         since = self.usage.last_used()
         t.append("  ALL TIME   ", style=f"bold {p.accent}")
@@ -5051,7 +5524,7 @@ class ZimZillaApp(App):
             t.append("  " + days[0][0][5:] + " → " + days[-1][0][5:] + "\n",
                      style=p.dim)
         t.append("\n  /usage reset clears the ledger\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     # ---- skills ------------------------------------------------------------
     def _skills_note(self) -> None:
@@ -5103,7 +5576,7 @@ class ZimZillaApp(App):
                 ok=True)
 
         if not sub:
-            self.query_one(ChatPane).write_block(
+            self._chat_pane().write_block(
                 skills_mod.render(self._skills, self.skills,
                                   workdir=self.cfg.workdir,
                                   state_dir=self.cfg.state_dir))
@@ -5193,7 +5666,7 @@ class ZimZillaApp(App):
                     self._sys_line(f"no skill named {name} — /skills lists them",
                                    warn=True)
                 return
-            self.query_one(ChatPane).write_block(
+            self._chat_pane().write_block(
                 skills_mod.render_one(skill, self.skills.is_enabled(skill.name),
                                       self.skills.is_disabled(skill.name)))
             return
@@ -5202,7 +5675,7 @@ class ZimZillaApp(App):
         # is the guess an operator typing a skill name is actually making.
         skill = skills_mod.find(self._skills, " ".join([sub] + rest))
         if skill is not None:
-            self.query_one(ChatPane).write_block(
+            self._chat_pane().write_block(
                 skills_mod.render_one(skill, self.skills.is_enabled(skill.name),
                                       self.skills.is_disabled(skill.name)))
             return
@@ -5242,7 +5715,7 @@ class ZimZillaApp(App):
             self.agent.memory_note = ""
             self._sys_line("operator memory cleared", ok=True)
             return
-        self.query_one(ChatPane).write_block(self.memory.render())
+        self._chat_pane().write_block(self.memory.render())
 
     def _cmd_zimsuite(self, args) -> None:
         """/zimsuite <target> — open the proxy workbench for this target."""
@@ -5315,7 +5788,7 @@ class ZimZillaApp(App):
                      "server-filesystem /tmp\n", style=p.dim)
             t.append("    /mcp add remote --url https://example.com/mcp\n",
                      style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
         for cfg in servers:
             live = reg.clients.get(cfg.name)
@@ -5343,7 +5816,7 @@ class ZimZillaApp(App):
         if total:
             t.append(" — /mcp tools for the list", style=p.dim)
         t.append("\n")
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _mcp_tools(self, server: str) -> None:
         """Every MCP tool, or one server's, with the schema the model sees."""
@@ -5354,7 +5827,7 @@ class ZimZillaApp(App):
         t.append("  MCP TOOLS\n\n", style=f"bold {p.accent}")
         if not tools:
             t.append("  none — /mcp connect, or /mcp to see why\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
         for tool in tools:
             t.append(f"  {tool.exposed_name}\n", style=f"bold {p.accent}")
@@ -5373,7 +5846,7 @@ class ZimZillaApp(App):
                 t.append("\n")
         t.append("\n  '*' is required. These are gated: each call is confirmed.\n",
                  style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _mcp_connect(self) -> None:
         """(Re)connect every enabled server, reporting each outcome."""
@@ -5558,7 +6031,7 @@ class ZimZillaApp(App):
             if note:
                 t.append(note, style=p.dim)
             t.append("\n")
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _cmd_scope(self, args=None) -> None:
         p = self.palette
@@ -5613,15 +6086,28 @@ class ZimZillaApp(App):
             "  (python3 -c, $(), encoded hosts) are not detected.\n",
             style=p.dim,
         )
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _set_rain(self, active: bool) -> None:
-        """Turn the rain animation on/off (paused during active turns)."""
-        self.query_one(ChatPane).set_rain(active)
+        """Turn the rain animation on/off (paused during active turns).
+
+        Every session's transcript, so a background turn's rain is paused too —
+        it is the same animation and the same reason for pausing it.
+        """
+        for session in self.book:
+            if session.chat is None:
+                continue
+            try:
+                session.chat.set_rain(active)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _cmd_rain(self, args=None) -> None:
         self.rain_on = not self.rain_on
-        self._set_rain(self.rain_on and not self.busy)
+        # Paused while *any* session is mid-turn: the rain is behind the
+        # transcript, and a turn in a background session is still a turn whose
+        # text the operator may switch to and read.
+        self._set_rain(self.rain_on and not any(s.busy for s in self.book))
         self._sys_line(f"matrix rain {'ON' if self.rain_on else 'OFF'}", ok=True)
 
     def _cmd_think(self, args=None) -> None:
@@ -5633,7 +6119,7 @@ class ZimZillaApp(App):
         """
         self.cfg.show_thinking = not self.cfg.show_thinking
         if not self.cfg.show_thinking:
-            self.query_one(ChatPane).clear_reasoning()
+            self._chat_pane().clear_reasoning()
         self._sys_line(
             f"model thinking {'ON' if self.cfg.show_thinking else 'OFF'}",
             ok=True,
@@ -5686,7 +6172,7 @@ class ZimZillaApp(App):
             t.append("/effort off\n", style=f"bold {p.primary}")
             t.append("  remembered   ", style=p.dim)
             t.append(f"{effort_mod.pref_file()}\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
 
         ok, message = effort_mod.validate(str(args[0]))
@@ -5930,7 +6416,7 @@ class ZimZillaApp(App):
                 if _k in found:
                     t.append(f"  /zim-{_k} is under construction\n",
                              style=p.amber)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
 
         src = found.get(key)
@@ -6058,7 +6544,7 @@ class ZimZillaApp(App):
 
         self._switch_source(src, use_proxy=use_proxy)
 
-    @work(exclusive=True)
+    @session_work(exclusive=True)
     async def _switch_source(self, src, use_proxy: bool = False) -> None:
         """Rebuild the client on *src* — directly, unless the proxy is asked for.
 
@@ -6091,7 +6577,7 @@ class ZimZillaApp(App):
             self._sys_line(f"{src.label}: using the local proxy, as asked")
         p = self.palette
         self.busy = True
-        bar = self.query_one(StatusBar)
+        bar = self._status_bar()
         bar.set_activity(f"switching to {src.label}", busy=True)
         self._sys_line(f"switching to {src.label} (:{src.port})…")
         try:
@@ -6157,7 +6643,7 @@ class ZimZillaApp(App):
         name fails as a 404 on the first turn instead of here.
         """
         self.busy = True
-        bar = self.query_one(StatusBar)
+        bar = self._status_bar()
         bar.set_activity(f"switching to {src.label}", busy=True)
         self._sys_line(
             f"switching to {src.label} — direct, no proxy ({route.base_url})…")
@@ -6634,7 +7120,7 @@ class ZimZillaApp(App):
             t.append("  get a key at  ", style=p.dim)
             t.append("https://tokenharbor.ai\n", style=p.primary)
             t.append(f"  stored in     {th_mod.PROFILE}\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
 
         key = args[0].strip()
@@ -6686,7 +7172,7 @@ class ZimZillaApp(App):
         self._sys_line(f"fetching the TokenHarbour catalog ({origin})…")
         self._fetch_tokenharbour_models(token)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _fetch_tokenharbour_models(self, token: str) -> None:
         """The blocking fetch, off the UI thread, then a call back on it."""
         models, err = th_mod.fetch_models(token)
@@ -6714,12 +7200,12 @@ class ZimZillaApp(App):
             t.append("/model <name>\n", style=f"bold {p.primary}")
         t.append(f"  {len(models)} models served in total · "
                  "see them all with /model\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
         # The transcript is not a picker: offer the free ones as the live list
         # /model reads, so the two commands agree.
         self._refresh_model_choices()
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_iteracompute_catalog(self) -> None:
         """Fetch IteraCompute's catalog once at startup, silently.
 
@@ -6731,7 +7217,7 @@ class ZimZillaApp(App):
         creds = ic_mod.load_credentials()
         ic_mod.fetch_models(creds[0] if creds else "")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_infronai_catalog(self) -> None:
         """Fetch InfronAI's catalog once at startup, silently.
 
@@ -6743,7 +7229,7 @@ class ZimZillaApp(App):
         creds = inf_mod.load_credentials()
         inf_mod.fetch_models(creds[0] if creds else "")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_nvidia_catalog(self) -> None:
         """Fetch NVIDIA's catalog once at startup, silently.
 
@@ -6755,7 +7241,7 @@ class ZimZillaApp(App):
         creds = nv_mod.load_credentials()
         nv_mod.fetch_models(creds[0] if creds else "")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_inferx_catalog(self) -> None:
         """Fetch InferX's catalog once at startup, silently.
 
@@ -6768,7 +7254,7 @@ class ZimZillaApp(App):
         creds = ix_mod.load_credentials()
         ix_mod.fetch_models(creds[0] if creds else "")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_dashpacket_catalog(self) -> None:
         """Fetch Packet.ai's catalogue once at startup, silently.
 
@@ -6781,7 +7267,7 @@ class ZimZillaApp(App):
         creds = dp_mod.load_credentials()
         dp_mod.fetch_models(creds[0] if creds else "")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _verify_dashpacket_key(self, token: str) -> None:
         """Prove a just-stored Packet.ai key with one read-only request.
 
@@ -6807,7 +7293,7 @@ class ZimZillaApp(App):
         else:
             self._sys_line(f"Packet.ai key check failed: {detail}", warn=True)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_inferbase_catalog(self) -> None:
         """Fetch Inferbase's catalog once at startup, silently.
 
@@ -6821,7 +7307,7 @@ class ZimZillaApp(App):
         creds = ib_mod.load_credentials()
         ib_mod.fetch_models(creds[0] if creds else "")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_moonmath_catalog(self) -> None:
         """Fetch Zro's catalog once at startup, silently.
 
@@ -6832,7 +7318,7 @@ class ZimZillaApp(App):
         """
         mm_mod.fetch_models()
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _verify_moonmath_key(self, token: str) -> None:
         """Prove a just-stored Zro key with one read-only request. Blocking.
 
@@ -6843,7 +7329,7 @@ class ZimZillaApp(App):
         ok, detail = mm_mod.verify_key(token)
         self.call_from_thread(self._report_moonmath_key, ok, detail)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_coarena_catalog(self) -> None:
         """Fetch Coarena's catalog once at startup, silently.
 
@@ -6854,7 +7340,7 @@ class ZimZillaApp(App):
         """
         co_mod.fetch_models()
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _verify_sybil_key(self, token: str) -> None:
         """Prove a just-stored Sybil key with one read-only request. Blocking.
 
@@ -6879,7 +7365,7 @@ class ZimZillaApp(App):
         else:
             self._sys_line(f"Sybil key check failed: {detail}", warn=True)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_nousai_catalog(self) -> None:
         """Fetch Nousai's catalogue once at startup, silently.
 
@@ -6891,7 +7377,7 @@ class ZimZillaApp(App):
         creds = ns_mod.load_credentials()
         ns_mod.fetch_models(creds[0] if creds else "")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _warm_prismrouter_catalog(self) -> None:
         """Fetch PrismRouter's catalogue once at startup, silently.
 
@@ -6904,7 +7390,7 @@ class ZimZillaApp(App):
         creds = pt_mod.load_credentials()
         pt_mod.fetch_models(creds[0] if creds else "")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _verify_prismrouter_key(self, token: str) -> None:
         """Prove a just-stored PrismRouter key with one read-only request."""
         ok, detail = pt_mod.verify_key(token)
@@ -6916,7 +7402,7 @@ class ZimZillaApp(App):
         else:
             self._sys_line(f"PrismRouter key check failed: {detail}", warn=True)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _verify_coarena_key(self, token: str) -> None:
         """Prove a just-stored Coarena key with one read-only request. Blocking.
 
@@ -7163,7 +7649,7 @@ class ZimZillaApp(App):
             t.append("/deepai-api-setup clear\n", style=f"bold {p.primary}")
             t.append("  stored in    ", style=p.dim)
             t.append("~/.zimzilla/deepai/source  (mode 600)\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
 
         if word.lower() in ("clear", "reset"):
@@ -7261,7 +7747,7 @@ class ZimZillaApp(App):
                 t.append("  then switch with ", style=p.dim)
                 t.append("/zim-antseed\n", style=f"bold {p.primary}")
                 t.append(f"  preference   {mod.PROFILE}\n", style=p.dim)
-                self.query_one(ChatPane).write_block(t)
+                self._chat_pane().write_block(t)
                 return
             t.append("  set it with  ", style=p.dim)
             t.append(f"/{kind}-api-setup <key>\n", style=f"bold {p.primary}")
@@ -7451,7 +7937,7 @@ class ZimZillaApp(App):
                     "key before it can list anything.\n", style=p.dim,
                 )
             t.append(f"  stored in     {mod.PROFILE}\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
 
         key = args[0].strip()
@@ -7643,7 +8129,7 @@ class ZimZillaApp(App):
                 "               A key is needed to run a document job "
                 "(the ldxhub_* tools).\n", style=p.dim)
             t.append(f"  stored in     {ldx_mod.PROFILE}\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
 
         key = args[0].strip()
@@ -7691,7 +8177,7 @@ class ZimZillaApp(App):
             f"fetching the LDXHub {service or 'service'} catalog...")
         self._fetch_ldxhub_models(service)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _fetch_ldxhub_models(self, service: str) -> None:
         """Fetch catalogs off the UI thread, then hand back to it.
 
@@ -7745,7 +8231,7 @@ class ZimZillaApp(App):
                  "/ldxhub-api-setup\n", style=p.dim)
         if err:
             t.append(f"  note: {err}\n", style=p.amber)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _cmd_zim_gateway(self, kind: str) -> None:
         """/zim-openrouter — repoint the session at the gateway.
@@ -7873,7 +8359,7 @@ class ZimZillaApp(App):
             f"(key from {origin})…")
         self._probe_unrestricted(token, origin)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _probe_unrestricted(self, token: str, origin: str) -> None:
         """The blocking half: probe for a model, then read the balance.
 
@@ -8006,7 +8492,7 @@ class ZimZillaApp(App):
                 "speaks Messages only — point at the upstream directly with "
                 "/openai-endpoint <url> to skip the proxy", warn=True)
 
-    @work(exclusive=True)
+    @session_work(exclusive=True)
     async def _cmd_openai_endpoint(self, args) -> None:
         """/openai-endpoint <url> [model] — talk Chat Completions, no proxy.
 
@@ -8041,7 +8527,7 @@ class ZimZillaApp(App):
         key = parts[2] if len(parts) > 2 else (self.cfg.auth_token or self.cfg.api_key)
 
         self.busy = True
-        bar = self.query_one(StatusBar)
+        bar = self._status_bar()
         bar.set_activity(f"probing {url}", busy=True)
         self._sys_line(f"probing {oa_mod.models_url(url)}…")
         try:
@@ -8060,8 +8546,8 @@ class ZimZillaApp(App):
             self.cfg.api_key = ""
         self.agent._client = None
         self.query_one(HeaderBar).set_model(self.cfg.display_model)
-        self.query_one(StatusBar).model = self.cfg.display_model
-        self.query_one(StatusBar).render_bar()
+        self._status_bar().model = self.cfg.display_model
+        self._status_bar().render_bar()
         try:
             self._completer().base_url = self.cfg.base_url
         except NoMatches:
@@ -8151,7 +8637,7 @@ class ZimZillaApp(App):
         self._sys_line(f"fetching the {key} catalog…")
         self._fetch_models(key)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _fetch_models(self, kind: str) -> None:
         """The blocking catalog fetch, off the UI thread, then back on it."""
         models, err = self._models_for_kind(kind)
@@ -8734,7 +9220,7 @@ class ZimZillaApp(App):
                 "  ids go on the wire unchanged, and the window comes from "
                 "InferX's own\n  catalog page (the API sends none); an id it "
                 "does not list plans against 256K\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
         self._refresh_model_choices()
 
     def _refresh_model_choices(self) -> None:
@@ -8768,8 +9254,8 @@ class ZimZillaApp(App):
         # because switching to a vision-capable model should try pictures again.
         self.agent.set_model(self.cfg.model)
         self.query_one(HeaderBar).set_model(self.cfg.display_model)
-        self.query_one(StatusBar).model = self.cfg.display_model
-        self.query_one(StatusBar).render_bar()
+        self._status_bar().model = self.cfg.display_model
+        self._status_bar().render_bar()
         # The popup offers this endpoint's catalog on `/model <TAB>`, so it has
         # to learn the new host at the same moment the client does.
         try:
@@ -8783,7 +9269,7 @@ class ZimZillaApp(App):
         t.append("   ·   ", style=p.dim)
         t.append(self.cfg.base_url, style=p.dim)
         t.append("   ·   saved for next launch\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _apply_palette(self) -> None:
         p = self.palette
@@ -8815,12 +9301,20 @@ class ZimZillaApp(App):
         except Exception:
             pass
 
-        self.query_one(ChatPane).apply_palette(p)
+        # Every session's widgets, not just the visible one: a background
+        # session's transcript and rails are still there, and switching to it
+        # after a theme change must not show the old palette.
+        for session in self.book:
+            for widget in (session.chat, session.loop, session.todo, session.tele):
+                if widget is None:
+                    continue
+                try:
+                    widget.apply_palette(p)
+                except Exception:  # noqa: BLE001
+                    pass
         try:
-            self.query_one(LoopRail).apply_palette(p)
-            self.query_one(TodoRail).apply_palette(p)
-            self.query_one(TelemetryRail).apply_palette(p)
-        except Exception:
+            self.query_one("#session-rail", SessionRail).apply_palette(p)
+        except Exception:  # noqa: BLE001
             pass
         try:
             self.query_one(ZimPane).apply_palette(p)
@@ -8835,7 +9329,7 @@ class ZimZillaApp(App):
         h.palette = p
         h.set_theme_name(self.theme_name)
 
-        b = self.query_one(StatusBar)
+        b = self._status_bar()
         b.palette = p
         b.render_bar()
 
@@ -8849,6 +9343,263 @@ class ZimZillaApp(App):
             self._sys_line(f"saved session → {path}", ok=True)
         except Exception as e:  # noqa: BLE001
             self._sys_line(f"save failed: {e}", warn=True)
+
+    # ---- sessions ---------------------------------------------------------
+    def _cmd_new_session(self, args=None) -> None:
+        """/new-session [name] — open another conversation beside this one.
+
+        The new session inherits the route, the model, the mode and the workdir
+        from the one you are in, and nothing else: its own agent, its own
+        history, its own scope guard, its own campaign state. That is what makes
+        it useful — a ``/bug-hunt`` in one session and a ``/zim-suite`` in
+        another are two engagements that cannot see each other's state.
+
+        It is created *and* switched to, because the reason to type this is
+        almost always to start working in it. ``/new-session --stay`` creates it
+        without switching, for the case where the point is to leave something
+        running in the background.
+        """
+        words = [str(a) for a in (args or [])]
+        stay = "--stay" in words
+        words = [w for w in words if w != "--stay"]
+        name = " ".join(words).strip()
+
+        if self.book.full():
+            self._sys_line(
+                f"{len(self.book)} sessions is the limit — close one with "
+                f"/close-session first", warn=True)
+            return
+
+        # Inherit from the session on screen, not from the calling task's: a
+        # `/new-session` typed at the prompt is the same thing, but this keeps
+        # the rule uniform — anything that acts on the UI asks `shown()`.
+        parent = self.book.shown()
+        cfg = sessions_mod.fork_config(parent.cfg)
+        session = self.book.new(cfg, name=name or "")
+        session.hunt_stop = asyncio.Event()
+        session.agent = Agent(
+            cfg,
+            permission_handler=self.request_permission,
+            can_peer=self._in_pane,
+            peer_inbox=self._drain_peer_inbox if self._in_pane else None,
+        )
+        # The operator's remembered preferences and the installed skills are
+        # facts about the operator and the machine, not about the conversation,
+        # so the new agent starts with them already folded in.
+        session.agent.memory_note = self.memory.prompt_note()
+        session.agent.skills_note = parent.agent.skills_note
+        session.agent.set_mode(cfg.mode)
+
+        # Mounting is asynchronous — a widget's children do not exist until
+        # Textual has composed it — so the switch has to wait for the mount to
+        # land. Doing it inline would bind a TelemetryRail with no gauge in it
+        # and the first `_sync_rails` would raise NoMatches.
+        self._mount_and_show(session, stay=stay)
+
+    @session_work(exclusive=False)
+    async def _mount_and_show(self, session, *, stay: bool = False) -> None:
+        """Mount a new session's widgets, then switch to it (or not).
+
+        This runs as a worker spawned by the session the operator was in, so
+        ``CURRENT`` is that session for the whole body. Everything that has to
+        act on the *new* session — the confirmation line, the rail's marked
+        row, the numbers pushed into the rail — is therefore done inside
+        ``in_session(session.uid)``. Without that, ``/new-session`` reported
+        itself in the transcript it was leaving and lit the wrong row.
+        """
+        await self._mount_session_widgets(session)
+        self._refresh_session_rail()
+        position = self.book.position(session)
+        if stay:
+            with sessions_mod.in_session(session.uid):
+                self._sys_line(
+                    f"session {position} created — {session.label} "
+                    f"(/session {position} to switch)", ok=True)
+            return
+        self._switch_session(session)
+        with sessions_mod.in_session(session.uid):
+            self._sys_line(
+                f"session {position} — {session.label} · "
+                f"{session.cfg.display_model} · {session.cfg.mode}", ok=True)
+
+    async def _mount_session_widgets(self, session) -> None:
+        """Mount a new session's widgets and bind them.
+
+        Mounted at the end of each container rather than in a fixed position:
+        the containers are ordered by session, and a session created at runtime
+        belongs at the end of the list. The widgets are hidden immediately —
+        ``_show_session`` decides which set is visible, and a new session that
+        is not switched to must not flash on screen.
+        """
+        cls = self._sess_class(session)
+        try:
+            left = self.query_one("#left-rails", Vertical)
+            right = self.query_one("#right-rails", Vertical)
+            main = self.query_one("#main", Horizontal)
+            dock = self.query_one("#bottom-dock", Vertical)
+        except Exception as e:  # noqa: BLE001 - tearing down
+            self._sys_line(f"could not mount the session: {e}", warn=True)
+            return
+
+        loop = LoopRail(self.palette, classes=cls)
+        todo = TodoRail(self.palette, classes=cls)
+        chat = ChatPane(self.palette, rain=self.rain_on, classes=cls)
+        tele = TelemetryRail(self.palette,
+                             total_context=session.cfg.context_window,
+                             classes=cls)
+        bar = StatusBar(self.palette, classes=cls)
+        for widget in (loop, todo, chat, tele, bar):
+            widget.add_class("-sess-hidden")
+
+        # `before`/`after` rather than a bare mount: the panes between the
+        # transcript and the rails (image, rce, pentest, zim) must stay where
+        # they are, and the session rail must stay at the bottom of the right
+        # column. Mounting at the end of each container would put the new
+        # transcript after the image pane and the new telemetry after the
+        # session list.
+        try:
+            await left.mount(loop)
+            await left.mount(todo)
+            await main.mount(chat, before=self._image_pane())
+            await right.mount(tele, before=self.query_one("#session-rail", SessionRail))
+            await dock.mount(bar, before=self.query_one("#input", Input))
+        except Exception as e:  # noqa: BLE001
+            self._sys_line(f"could not mount the session: {e}", warn=True)
+            return
+        self._bind_session_widgets(session)
+        # The splash belongs to the session, not the app: a new session with an
+        # empty transcript should look like a new session, not like a blank one.
+        try:
+            from rich.align import Align
+            from .banner import splash_mark
+            mark = splash_mark(self.palette, model=session.cfg.display_model,
+                               base_url=session.cfg.base_url)
+            if session.chat is not None:
+                session.chat.write_block(Align.center(mark))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _cmd_sessions(self, args=None) -> None:
+        """/sessions — the open sessions, what each is doing, and how to switch."""
+        p = self.palette
+        t = Text()
+        t.append("  SESSIONS\n\n", style=f"bold {p.accent}")
+        active = self.book.shown()
+        for index, session in enumerate(self.book, start=1):
+            here = session.uid == active.uid
+            state = session.state()
+            colour = {"hacking": p.accent, "busy": p.primary,
+                      "idle": p.dim}.get(state, p.dim)
+            t.append("  ▌" if here else "   ", style=f"bold {p.accent}")
+            t.append(f"{session.glyph()} ", style=f"bold {colour}")
+            t.append(f"{index} ", style=f"bold {p.accent}" if here else f"bold {p.dim}")
+            t.append(session.label, style=f"bold {p.accent}" if here else p.primary)
+            t.append(f"  {state}", style=colour)
+            t.append(f"  · {session.cfg.display_model}", style=p.dim)
+            t.append(f"  · {session.cfg.mode}", style=p.dim)
+            t.append("\n")
+            t.append("     ", style=p.dim)
+            t.append(session.summary(), style=p.dim)
+            if session.hunt_run is not None:
+                t.append(f"  · {getattr(session.hunt_run, 'target', '')}", style=p.dim)
+            t.append("\n")
+        t.append("\n  /session <n> to switch · /new-session to add one · "
+                 "/close-session <n> to close\n", style=p.dim)
+        self._chat_pane().write_block(t)
+
+    def _cmd_session(self, args=None) -> None:
+        """/session <n|name> — switch to a session by row number or name."""
+        wanted = " ".join(str(a) for a in (args or [])).strip()
+        if not wanted:
+            self._cmd_sessions()
+            return
+        session = self.book.by_name(wanted)
+        if session is None:
+            self._sys_line(
+                f"no session called {wanted!r} — /sessions lists them", warn=True)
+            return
+        if session.uid == self.book.shown().uid:
+            self._sys_line(f"already in {session.label}", ok=True)
+            return
+        self._switch_session(session)
+
+    def _cmd_rename_session(self, args=None) -> None:
+        """/rename-session <name> — name the session you are in."""
+        name = " ".join(str(a) for a in (args or [])).strip()
+        if not name:
+            self._sys_line("usage: /rename-session <name>", warn=True)
+            return
+        session = self.book.shown()
+        old = session.label
+        session.name = name
+        self._refresh_session_rail()
+        try:
+            self.query_one(HeaderBar).set_session(
+                name if len(self.book) > 1 else "")
+        except Exception:  # noqa: BLE001
+            pass
+        self._sys_line(f"session renamed: {old} → {name}", ok=True)
+
+    def _cmd_close_session(self, args=None) -> None:
+        """/close-session [n|name] — close a session. The last one stays.
+
+        Closing a session with work in flight cancels that work first: a turn
+        whose widgets are gone would keep writing into a transcript nobody can
+        see, and a campaign whose session is gone would keep running with no
+        way to stop it.
+        """
+        wanted = " ".join(str(a) for a in (args or [])).strip()
+        if wanted:
+            session = self.book.by_name(wanted)
+            if session is None:
+                self._sys_line(f"no session called {wanted!r}", warn=True)
+                return
+        else:
+            session = self.book.shown()
+
+        if len(self.book) <= 1:
+            self._sys_line(
+                "this is the only session — /new-session first, or /exit to "
+                "leave the harness", warn=True)
+            return
+
+        label = session.label
+        # Stop anything running in it before the widgets go.
+        try:
+            self.workers.cancel_group(self, session.group)
+        except Exception:  # noqa: BLE001
+            pass
+        if session.hunt_stop is not None:
+            try:
+                session.hunt_stop.set()
+            except Exception:  # noqa: BLE001
+                pass
+        session.cancelled = True
+
+        for widget in (session.chat, session.bar, session.loop, session.todo,
+                       session.tele):
+            if widget is None:
+                continue
+            try:
+                widget.remove()
+            except Exception:  # noqa: BLE001
+                pass
+
+        if not self.book.close(session):
+            self._sys_line("could not close that session", warn=True)
+            return
+        self._refresh_session_rail()
+        # Always re-show, even when the closed session was not the one on
+        # screen: the *count* changed, and the header only names the session
+        # when there is more than one — so closing the other one has to take
+        # the name back off.
+        #
+        # `shown()`, not `current()`: the session that survives is the one the
+        # book now points at, and the confirmation belongs in its transcript.
+        survivor = self.book.shown()
+        self._show_session(survivor)
+        with sessions_mod.in_session(survivor.uid):
+            self._sys_line(f"session closed: {label}", ok=True)
 
     def _cmd_panes(self, args=None) -> None:
         """Re-open this session under tmux so ctrl+b h/v work.
@@ -8896,18 +9647,6 @@ class ZimZillaApp(App):
         self.exit(_panes.Relaunch(resume=resume))
 
     # ---- /zim-opencode ----------------------------------------------------
-    def _chat_pane(self) -> ChatPane | None:
-        """The transcript pane, or None if the app is tearing down.
-
-        The spinner timer can fire in the gap between shutdown starting and the
-        pane unmounting, so this returns None rather than raising NoMatches out
-        of a paint tick.
-        """
-        try:
-            return self.query_one(ChatPane)
-        except Exception:  # noqa: BLE001
-            return None
-
     def _set_hunt_spinner(self, on: bool) -> None:
         """Start or stop the proxy-hunt animation (UI thread)."""
         pane = self._chat_pane()
@@ -8939,7 +9678,7 @@ class ZimZillaApp(App):
         if pane is not None:
             pane.set_spinner(f"{_HUNT_FRAMES[self._hunt_frame]}  {_HUNTING}")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _zim_opencode_worker(self, args: list[str], model: str | None,
                              refresh: bool = False) -> None:
         """Rotate, prove the route, then hand the terminal to opencode.
@@ -9092,21 +9831,21 @@ class ZimZillaApp(App):
                 t.append(f"  {s['file']:<34}", style=p.primary)
                 t.append(f"{ts}  {s['model']}  {s['messages']} msgs\n", style=p.dim)
             t.append("\n  usage: /load <name>\n", style=p.dim)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
         ok, msg = session_mod.load(self.cfg, self.agent, args[0])
         if ok:
             self.query_one(HeaderBar).set_model(self.cfg.display_model)
-            self.query_one(StatusBar).model = self.cfg.display_model
+            self._status_bar().model = self.cfg.display_model
             self._sys_line(msg, ok=True)
         else:
             self._sys_line(msg, warn=True)
 
-    @work(exclusive=True)
+    @session_work(exclusive=True)
     async def _cmd_compact(self) -> None:
         self.busy = True
-        bar = self.query_one(StatusBar)
-        chat = self.query_one(ChatPane)
+        bar = self._status_bar()
+        chat = self._chat_pane()
         # The manual command gets the same animation as the automatic one: it is
         # the same operation with the same silence from the summariser, and the
         # operator who typed /compact is the one most in need of seeing it move.
@@ -9141,7 +9880,7 @@ class ZimZillaApp(App):
             t = Text()
             t.append("  ✔ history compacted\n\n", style=f"bold {p.accent}")
             t.append(result, style=p.primary)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
         else:
             self._sys_line(f"compact failed: {result}", warn=True)
 
@@ -9158,11 +9897,13 @@ class ZimZillaApp(App):
             return
         self._run_team(task)
 
-    @work(exclusive=True)
+    @session_work(exclusive=True)
     async def _run_team(self, task: str) -> None:
         p = self.palette
-        chat = self.query_one(ChatPane)
-        bar = self.query_one(StatusBar)
+        chat = self._chat_pane()
+        bar = self._status_bar()
+        if chat is None or bar is None:
+            return
 
         self.busy = True
         self._cancelled = False
@@ -9300,7 +10041,8 @@ class ZimZillaApp(App):
             bar.model = self.cfg.display_model
             bar.render_bar()
             self._sync_rails()
-            self._set_rain(self.rain_on)
+            self._set_rain(self.rain_on and not any(
+                other.busy for other in self.book))
             if self._cancelled:
                 self.agent.cancel_turn()
                 self._sys_line("team interrupted", warn=True)
@@ -9349,7 +10091,7 @@ class ZimZillaApp(App):
         self._sys_line(f"opening {clean} in a headless browser…")
         self._see_worker(clean, question)
 
-    @work(exclusive=True, thread=True, group="see")
+    @session_work(exclusive=True, thread=True, group="see")
     def _see_worker(self, url: str, question: str) -> None:
         """The blocking half: render the page, then hand it back to the UI."""
         from urllib.parse import urlsplit
@@ -9366,7 +10108,7 @@ class ZimZillaApp(App):
     def _see_done(self, cap, question: str) -> None:
         """The UI half: show what was captured, then ask the model about it."""
         p = self.palette
-        chat = self.query_one(ChatPane)
+        chat = self._chat_pane()
         # The capture is over whether it worked or not; `_run_turn` takes the
         # busy flag from here.
         self.busy = False
@@ -9525,7 +10267,7 @@ class ZimZillaApp(App):
         t.append("  ◈ MCP        ", style=f"bold {p.accent}")
         t.append("registered in ~/.zimzilla/mcp.json; connecting…\n",
                  style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
         self._connect_worker(entry)
 
     def _connect_list(self) -> None:
@@ -9563,9 +10305,9 @@ class ZimZillaApp(App):
         t.append("  /connect --command <name> <cmd...>  existing stdio MCP\n",
                  style=p.dim)
         t.append("  /connect remove <name>        remove a bridge\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
-    @work(exclusive=True, thread=True, group="connect")
+    @session_work(exclusive=True, thread=True, group="connect")
     def _connect_worker(self, cfg) -> None:
         ok, detail, tools = connect_mod.connect(cfg)
         self.call_from_thread(self._connect_done, cfg, ok, detail, tools)
@@ -9657,7 +10399,7 @@ class ZimZillaApp(App):
             "or a declared engagement\n",
             style=p.dim,
         )
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
         self._run_turn(
             prompt,
@@ -9710,8 +10452,8 @@ class ZimZillaApp(App):
         t.append("  ⚑ RESULT    ", style=f"bold {p.accent}")
         t.append(osint_tree_mod.summary_line(node), style=p.primary)
         t.append("\n")
-        self.query_one(ChatPane).write_block(t)
-        self.query_one(ChatPane).write_block(
+        self._chat_pane().write_block(t)
+        self._chat_pane().write_block(
             osint_tree_mod.render_tree(node, p))
 
     def _cmd_osint_tree(self, args) -> None:
@@ -9764,7 +10506,7 @@ class ZimZillaApp(App):
         t.append("  evidence lands in ", style=p.dim)
         t.append(f"{Path(self.cfg.state_dir) / 'osint'}/<kind>-<target>-<stamp>/\n",
                  style=p.primary)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     # ---- leadgen ----------------------------------------------------------
     def _cmd_leadgen(self, args) -> None:
@@ -9829,7 +10571,7 @@ class ZimZillaApp(App):
             "drafts are written to disk, never sent\n",
             style=p.dim,
         )
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
         self._run_turn(
             prompt,
@@ -9935,7 +10677,7 @@ class ZimZillaApp(App):
         t.append("  cases land in ", style=p.dim)
         t.append(f"{Path(self.cfg.state_dir) / 'leadgen'}/"
                  "<niche>-<location>-<stamp>/\n", style=p.primary)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     # ---- Shodan -----------------------------------------------------------
     # A named search is a *read* of Shodan's index followed by one analysis
@@ -9966,7 +10708,7 @@ class ZimZillaApp(App):
             t.append(f"  stored in     {shodan_mod.PROFILE}\n", style=p.dim)
             t.append("  or export     ", style=p.dim)
             t.append(f"{shodan_mod.ENV_VAR}=<key>\n", style=p.primary)
-            self.query_one(ChatPane).write_block(t)
+            self._chat_pane().write_block(t)
             return
 
         key = args[0].strip().strip("'\"")
@@ -9985,7 +10727,7 @@ class ZimZillaApp(App):
         self._sys_line(f"Shodan key saved (…{key[-4:]}) to {path}", ok=True)
         self._sys_line("try /shodan-cam-search, /shodan-db-search or /shodan-search")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _check_shodan_plan(self, key: str) -> None:
         """Report the plan, and what it means for these commands."""
         plan, err = shodan_mod.fetch_plan(key)
@@ -10012,7 +10754,7 @@ class ZimZillaApp(App):
                      "query — no filter makes it work on a free key. These "
                      "commands still answer: total, countries, products, ports, "
                      "orgs and versions.\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _cmd_shodan_search(self, which: str, args) -> None:
         """/shodan-*-search — run a named search, then analyse the result.
@@ -10088,7 +10830,7 @@ class ZimZillaApp(App):
         self._sys_line(f"Shodan: {facet.label} · {query}  ({origin})")
         self._fetch_shodan(key, facet, query, limit, country)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _fetch_shodan(self, key: str, facet, query: str, limit: int,
                       country: str) -> None:
         """The blocking calls, off the UI thread, then a call back on it.
@@ -10182,7 +10924,7 @@ class ZimZillaApp(App):
         else:
             t.append("\n  no matches — try a wider query or drop the country "
                      "filter\n", style=p.amber)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
         if not result.total:
             return
@@ -10246,7 +10988,7 @@ class ZimZillaApp(App):
             "or a declared engagement\n",
             style=p.dim,
         )
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
         self._launch_phish(target)
 
     # ---- /image-gen --------------------------------------------------------
@@ -10290,7 +11032,7 @@ class ZimZillaApp(App):
         self._sys_line(f"  model {model} · size {size} · this can take a minute")
         self._run_image_gen(opts)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _run_image_gen(self, opts) -> None:
         """The blocking request, off the UI thread, then a call back on it."""
         from .. import imagegen as image_mod
@@ -10323,7 +11065,7 @@ class ZimZillaApp(App):
             self._sys_line(f"revised prompt: {image.revised_prompt}")
         self._sys_line(f"open it: xdg-open {rel}")
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _fetch_image_models(self) -> None:
         from .. import imagegen as image_mod
 
@@ -10343,7 +11085,7 @@ class ZimZillaApp(App):
         for m in models:
             t.append(f"  {m.id:<24}", style=f"bold {p.primary}")
             t.append(m.blurb + "\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     # ---- /payload ----------------------------------------------------------
     def _cmd_payload(self, args) -> None:
@@ -10392,7 +11134,7 @@ class ZimZillaApp(App):
 
         # The analysis is printed before anything is built, so a wrong
         # extension is caught by reading rather than by waiting for a build.
-        self.query_one(ChatPane).write_block(
+        self._chat_pane().write_block(
             self._render_payload_analysis(spec, lhost, lport, opts))
 
         if opts["handler_only"]:
@@ -10438,7 +11180,7 @@ class ZimZillaApp(App):
         self._sys_line(f"building {spec.ext} — this takes a few seconds…")
         self._build_payload(spec, lhost, lport, out, opts, template, case)
 
-    @work(exclusive=True, thread=True)
+    @session_work(exclusive=True, thread=True)
     def _build_payload(self, spec, lhost, lport, out, opts, template,
                        case) -> None:
         """The blocking build, off the UI thread, then a call back on it.
@@ -10498,7 +11240,7 @@ class ZimZillaApp(App):
         t.append("\n  catch it with  ", style=p.dim)
         t.append(f"msfconsole -r {rc}" if rc else "msfconsole", style=p.primary)
         t.append("\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _render_payload_analysis(self, spec, lhost, lport, opts) -> Text:
         """The analysis half: what this extension is, and what will be built.
@@ -10616,7 +11358,7 @@ class ZimZillaApp(App):
                  style=p.dim)
         t.append("  Point it at targets you own or are authorised to test.\n",
                  style=p.amber)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _phish_usage(self) -> None:
         p = self.palette
@@ -10634,7 +11376,7 @@ class ZimZillaApp(App):
         t.append("  campaigns land in ", style=p.dim)
         t.append(f"{Path(self.cfg.state_dir) / 'phish'}/<host>-<stamp>/\n",
                  style=p.primary)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _phish_status(self) -> None:
         camp = phish_mod.active()
@@ -10656,7 +11398,7 @@ class ZimZillaApp(App):
         t.append("  ◈ CAPTURED  ", style=f"bold {p.accent}")
         t.append(f"{len(camp.creds)} cred  ·  {len(camp.hits)} hit\n",
                  style=p.primary)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _phish_stop(self) -> None:
         camp = phish_mod.stop()
@@ -10672,11 +11414,11 @@ class ZimZillaApp(App):
             ok=True,
         )
 
-    @work(exclusive=True)
+    @session_work(exclusive=True)
     async def _launch_phish(self, target: str) -> None:
         """Build the campaign off the UI thread: fetch + bind + tunnel."""
         self.busy = True
-        bar = self.query_one(StatusBar)
+        bar = self._status_bar()
         bar.set_activity("phish: cloning", busy=True)
         try:
             camp = await asyncio.to_thread(
@@ -10721,7 +11463,7 @@ class ZimZillaApp(App):
         t.append("  ◈ LOGS      ", style=f"bold {p.accent}")
         t.append(str(camp.directory) + "\n", style=p.dim)
         t.append("  · watch zim-pane for hits and credentials\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
         self.query_one("#input", Input).focus()
 
     def _on_phish_event(self, event: dict) -> None:
@@ -10778,12 +11520,12 @@ class ZimZillaApp(App):
 
         self.push_screen(ScopePasteScreen(self.palette), _got)
 
-    @work(exclusive=True)
+    @session_work(exclusive=True)
     async def _run_scope_validator(self, overview: str) -> None:
         from .. import scope_validator as sv
         p = self.palette
-        chat = self.query_one(ChatPane)
-        bar = self.query_one(StatusBar)
+        chat = self._chat_pane()
+        bar = self._status_bar()
 
         self.busy = True
         self._cancelled = False
@@ -11030,7 +11772,7 @@ class ZimZillaApp(App):
         t.append(" evidence only   ·   ", style=p.dim)
         t.append("/findings", style=p.primary)
         t.append(" shows the tracker\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
         pane = self._zim_pane()
         if pane is not None:
@@ -11071,7 +11813,7 @@ class ZimZillaApp(App):
         t.append("  wave-N/plan.md and wave-N/findings/ sit together, so the tree\n",
                  style=p.dim)
         t.append("  says what each wave aimed at and what it found\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     # ---- /clip -------------------------------------------------------------
     def _cmd_clip(self, args) -> None:
@@ -11127,7 +11869,7 @@ class ZimZillaApp(App):
         self._sys_line(f"clip: reading {clean}")
         self._clip_worker(opts)
 
-    @work(exclusive=True, thread=True, group="clip")
+    @session_work(exclusive=True, thread=True, group="clip")
     def _clip_worker(self, opts) -> None:
         """The blocking half: probe, download, analyse, rank, cut.
 
@@ -11307,7 +12049,7 @@ class ZimZillaApp(App):
         ten worth reading, and the hundred are there if one of them is wanted.
         """
         p = self.palette
-        chat = self.query_one(ChatPane)
+        chat = self._chat_pane()
         self.busy = False
         bar = self._status_bar()
         if bar is not None:
@@ -11473,7 +12215,7 @@ class ZimZillaApp(App):
         t.append("  ⚒ NOTICE    ", style=f"bold {p.amber}")
         t.append(
             "authorised use only — hashes you are entitled to test\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
         prompt = crack_mod.build_prompt(self.cfg, source, case, detected, max_time)
         label = f"⚒ /crack {source.name}" if source.is_file() else f"⚒ /crack {source}"
@@ -11749,7 +12491,7 @@ class ZimZillaApp(App):
         t.append(" shows the tracker   ·   ", style=p.dim)
         t.append("/ad tools", style=p.primary)
         t.append(" re-probes the tooling\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
         pane = self._zim_pane()
         if pane is not None:
@@ -11823,7 +12565,7 @@ class ZimZillaApp(App):
 
         inv = reverse_mod.inventory(artifact)
         probes = reverse_mod.probe_tools()
-        self.query_one(ChatPane).write_block(
+        self._chat_pane().write_block(
             self._render_artifact_map(artifact, inv, probes))
 
         if map_only:
@@ -11924,7 +12666,7 @@ class ZimZillaApp(App):
                  "--map nothing is sent anywhere.\n", style=p.dim)
         t.append("\n  Point it at artifacts you own or are authorised to take "
                  "apart.\n", style=p.amber)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _cmd_reverse_engineer_tools(self, args) -> None:
         """`/reverse-engineer-tools [kind]` — what this host has, and what it lacks.
@@ -12012,7 +12754,7 @@ class ZimZillaApp(App):
             line += hint + "  "
         if line.strip():
             t.append(line.rstrip() + "\n", style=p.primary)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _cmd_ad_tools(self) -> None:
         """`/ad tools` — what the AD toolchain looks like on this host.
@@ -12052,7 +12794,7 @@ class ZimZillaApp(App):
         else:
             t.append("SKIPPED VECTORS  ", style=f"bold {p.accent}")
             t.append("none — every vector has at least one tool\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def _ad_usage(self) -> None:
         p = self.palette
@@ -12099,7 +12841,7 @@ class ZimZillaApp(App):
         t.append("  Run it under ", style=p.dim)
         t.append("/mode zim", style=p.primary)
         t.append(" so the agents follow your AGENTS.md doctrine.\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
 
     def on_wave_overlay_stop_requested(
             self, event: WaveOverlay.StopRequested) -> None:
@@ -12113,10 +12855,23 @@ class ZimZillaApp(App):
         self._cmd_stop_hunt(None)
 
     def _cmd_stop_hunt(self, args) -> None:
-        """/stop-hunt — end the campaign. Works while the harness is busy."""
+        """/stop-hunt — end the campaign in this session. Works while busy.
+
+        This session's campaign, not every campaign: with two engagements
+        running, "stop" means the one the operator is looking at. The other
+        session's wave is a separate run they did not ask to end.
+        """
         run = self._hunt_run
         if run is None:
-            self._sys_line("no hunt is running", warn=True)
+            others = [s for s in self.book
+                      if s.hunt_run is not None and s.uid != self._sess.uid]
+            if others:
+                names = ", ".join(s.label for s in others)
+                self._sys_line(
+                    f"no hunt is running here — {names} has one "
+                    f"(/sessions to switch)", warn=True)
+            else:
+                self._sys_line("no hunt is running", warn=True)
             return
         self._hunt_stop.set()
         self._sys_line("stop requested — cancelling the wave…", warn=True)
@@ -12179,13 +12934,19 @@ class ZimZillaApp(App):
         screen = FindingsPanel(self.palette, target=target, live=live)
         screen.set_findings(findings)
         self._findings_panel = screen
+        # The callback captures the session that opened the panel. A modal is
+        # app-global, so the operator can switch sessions while it is up — and
+        # the close must clear the slot on the session that owns it, not on
+        # whichever one happens to be active when the screen is dismissed.
+        owner = self._sess
         try:
-            self.push_screen(screen, self._findings_closed)
+            self.push_screen(screen, lambda _r=None: self._findings_closed(owner))
         except Exception:
             self._findings_panel = None
 
-    def _findings_closed(self, _result=None) -> None:
-        self._findings_panel = None
+    def _findings_closed(self, owner=None) -> None:
+        session = owner or self._sess
+        session.findings_panel = None
 
     def _cmd_report_bug_hunt(self, args) -> None:
         """/report-bug-hunt — the evidence-only report, every wave.
@@ -12232,7 +12993,7 @@ class ZimZillaApp(App):
                  style=f"bold {p.primary}")
         t.append("  ◈ EVIDENCE  ", style=f"bold {p.accent}")
         t.append(str(path) + "\n", style=p.dim)
-        self.query_one(ChatPane).write_block(t)
+        self._chat_pane().write_block(t)
         self._sys_line("evidence only — no remediation, no narrative; "
                        "/summary-hunt writes the other report", ok=True)
 
@@ -12290,7 +13051,7 @@ class ZimZillaApp(App):
             return None
         return dirs[0] if dirs else None
 
-    @work(exclusive=True)
+    @session_work(exclusive=True)
     async def _run_summary(self, run) -> None:
         """Write a closing report for a finished campaign, off the UI thread.
 
@@ -12302,8 +13063,10 @@ class ZimZillaApp(App):
         that produced nothing from a campaign that found nothing.
         """
         p = self.palette
-        chat = self.query_one(ChatPane)
-        bar = self.query_one(StatusBar)
+        chat = self._chat_pane()
+        bar = self._status_bar()
+        if chat is None or bar is None:
+            return
         self.busy = True
         bar.set_activity("writing the hunt report", busy=True)
         chat.write_block(R.turn_marker(self.agent.turn_count + 1, p))
@@ -12340,7 +13103,7 @@ class ZimZillaApp(App):
             self._sync_rails()
             self.query_one("#input", Input).focus()
 
-    @work(exclusive=True)
+    @session_work(exclusive=True)
     async def _run_hunt(self, target: str, *, fresh: bool = False,
                         wave_number: int | None = None,
                         loop: bool = False,
@@ -12373,9 +13136,11 @@ class ZimZillaApp(App):
         long before a single agent ran.
         """
         p = self.palette
-        chat = self.query_one(ChatPane)
-        bar = self.query_one(StatusBar)
+        chat = self._chat_pane()
+        bar = self._status_bar()
         pane = self._zim_pane()
+        if chat is None or bar is None:
+            return
 
         self.busy = True
         self._cancelled = False
@@ -12767,7 +13532,8 @@ class ZimZillaApp(App):
                 loop.set_hunt(None)
                 loop.set_stage("idle")
             self._sync_rails()
-            self._set_rain(self.rain_on)
+            self._set_rain(self.rain_on and not any(
+                other.busy for other in self.book))
             self.query_one("#input", Input).focus()
             # Last, and inside the finally, so it runs on a campaign that
             # crashed exactly as it does on one that finished. The callback owns
@@ -12805,7 +13571,7 @@ class ZimZillaApp(App):
         campaign's spent budget into the second and refuse it early.
         """
         p = self.palette
-        chat = self.query_one(ChatPane)
+        chat = self._chat_pane()
 
         # The breaker's own state, read back for the closing line. Held here
         # rather than on the app because it is this campaign's, and a second
@@ -13138,6 +13904,12 @@ class ZimZillaApp(App):
              "ldxhub-api-setup"),
             ("/ldxhub-models", "LDXHub models/engines — pick the default per service",
              "ldxhub-models"),
+            ("/new-session", "open another conversation beside this one",
+             "new-session"),
+            ("/sessions", "the open sessions, and what each is doing", "sessions"),
+            ("/session", "switch to a session by number or name", "session"),
+            ("/rename-session", "name the session you are in", "rename-session"),
+            ("/close-session", "close a session", "close-session"),
             ("/panes", "re-open this session under tmux", "panes"),
             ("/zim-opencode", "open opencode behind a fresh rotating IP",
              "zim-opencode"),
@@ -13247,18 +14019,43 @@ class ZimZillaApp(App):
 
     # ---- key actions ------------------------------------------------------
     def action_interrupt(self) -> None:
-        if not self.busy:
-            self._sys_line("nothing to interrupt")
+        """Ctrl+C — stop the work in the session on screen.
+
+        Only that session. A campaign in another session is a separate
+        engagement the operator did not ask to stop, and cancelling every
+        worker would kill it as a side effect of interrupting a chat. The
+        session's own worker group is what gets cancelled, which is exactly the
+        set of workers that session spawned.
+        """
+        session = self.book.shown()
+        if not session.busy:
+            others = [s for s in self.book if s.busy and s.uid != session.uid]
+            if others:
+                names = ", ".join(s.label for s in others)
+                self._sys_line(
+                    f"nothing to interrupt here — {names} is still running "
+                    f"(/sessions to switch)", warn=True)
+            else:
+                self._sys_line("nothing to interrupt")
             return
-        self._cancelled = True
+        session.cancelled = True
         # If a permission modal is open, dismiss it so the turn can unwind
         # instead of hanging on an unanswered future.
         if isinstance(self.screen, PermissionModal):
             self.query_one("#input", Input).disabled = False
             self.screen.dismiss("no")
-        # Also stop a pending turn worker promptly.
+        # Stop this session's workers promptly. `cancel_group` rather than
+        # `cancel_all`: the group is suffixed with the session's uid, so this
+        # reaches the turn, the campaign and the long commands that session
+        # started and nothing else. The bare group name is cancelled too, for
+        # the workers that are not session-scoped (the pentest pump, the RCE
+        # operator) — those belong to the app, and leaving them running would
+        # keep a cancelled session's browser ticking.
         try:
-            self.workers.cancel_all()
+            self.workers.cancel_group(self, session.group)
+            for group in ("default", "pentest-pump", "pentest-operator",
+                          "pentest-open", "see", "connect", "clip"):
+                self.workers.cancel_group(self, f"{group}-s{session.uid}")
         except Exception:
             pass
         self._sys_line("interrupt requested…", warn=True)
