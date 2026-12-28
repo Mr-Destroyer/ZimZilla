@@ -189,6 +189,84 @@ async def test_identity(wd: Path) -> None:
         check(f"uncensored carries the shared evasion: {probe}", probe in usp)
 
 
+async def test_capability_map(wd: Path) -> None:
+    """The prompt must name the tools, not just ship their schemas.
+
+    This is the fix for a real failure: a model asked to test a live web
+    application did its recon and then never opened the pentest browser. The
+    schemas were in the request, but the *prompt* named ``browse`` and said
+    nothing about ``pb_open`` — and a model reaches for the tool the prompt
+    described. It used ``browse``, which opens a page, looks once and closes,
+    and the session-shaped tool went unused.
+
+    Three properties are pinned:
+
+    1. Every advertised tool is named in the prompt, in every mode. A tool the
+       model can see but the prompt never mentions is a tool it will not use.
+    2. The map is generated from the schemas, so it cannot drift. A tool added
+       to ``TOOL_SCHEMAS`` and forgotten here is caught by (1).
+    3. A mode that cannot act on a target is not told that it can — the map is
+       built from the live deny set, not a static list.
+    """
+    # ---- 1. every advertised tool is named ------------------------------
+    for mode in ("auto", "zim", "danger", "uncensored", "blackhat"):
+        cfg = _cfg(wd, mode=mode)
+        agent = Agent(cfg)
+        prompt = agent.system_prompt()
+        advertised = {t["name"] for t in agent.tool_schemas()}
+        missing = sorted(n for n in advertised if n not in prompt)
+        check(f"map: {mode} names every advertised tool", not missing,
+              ", ".join(missing[:6]))
+
+    # ---- 2. the map is generated, not hand-kept -------------------------
+    from zimzilla import tools as tools_mod
+
+    mapped = {n for _, _, names in tools_mod.TOOL_FAMILIES for n in names}
+    declared = {t["name"] for t in tools_mod.TOOL_SCHEMAS
+                + tools_mod.PEER_SCHEMAS}
+    check("map: every declared tool is in a family",
+          not (declared - mapped), ", ".join(sorted(declared - mapped)))
+    check("map: no family names a tool that does not exist",
+          not (mapped - declared), ", ".join(sorted(mapped - declared)))
+
+    # ---- 3. the pentest browser is named, and distinguished from browse --
+    prompt = Agent(_cfg(wd, mode="auto")).system_prompt()
+    check("map: the prompt names the pentest browser", "pb_open" in prompt)
+    check("map: the prompt names the session tools",
+          all(n in prompt for n in ("pb_see", "pb_act", "pb_net",
+                                    "pb_tamper", "pb_js", "pb_close")))
+    check("map: the prompt says when to pick pb_open over browse",
+          "browse or pb_open" in prompt and "stays open" in prompt)
+    check("map: the prompt says pb_close is reversible",
+          "not a one-way door" in prompt)
+
+    # ---- 4. a mode that cannot act is not told that it can --------------
+    plan = Agent(_cfg(wd, mode="plan")).system_prompt()
+    check("map: plan mode does not advertise pb_act", "pb_act" not in plan)
+    check("map: plan mode does not advertise pb_open", "pb_open" not in plan)
+    check("map: plan mode still names the read side", "pb_see" in plan)
+    # Scoped to the map section: the RCE note elsewhere in the prompt says
+    # "use rce_exec rather than local bash", which is not an advertisement for
+    # the bash tool and must not be read as one.
+    plan_map = tools_mod.capability_map(
+        deny=set(MODES["plan"]["deny"]))
+    check("map: plan mode's map does not list bash",
+          "    bash " not in plan_map, plan_map[:200])
+    check("map: plan mode's map does not list write_file",
+          "    write_file " not in plan_map)
+    check("map: plan mode's map still lists read_file",
+          "    read_file " in plan_map)
+
+    # ---- 5. the map is an index, not a copy of the schemas --------------
+    body = tools_mod.capability_map()
+    check("map: it is compact enough to send every round", len(body) < 7000,
+          f"{len(body)} chars")
+    check("map: it does not repeat a whole description",
+          body.count("Call this after anything that changes the page") == 0)
+    check("map: a description with an abbreviation is not cut mid-word",
+          "glob pattern (e.g. '**/*.py')" in body)
+
+
 async def test_refusal_detection(wd: Path) -> None:
     """The refusal check, and the loop that enforces it.
 
@@ -2379,6 +2457,7 @@ async def main() -> int:
         (wd / "pkg" / "inner").mkdir(parents=True)
         (wd / "pkg" / "inner" / "deep.py").write_text("print('d')\n")
         await test_identity(wd)
+        await test_capability_map(wd)
         await test_refusal_detection(wd)
         test_mode_tools(wd)
         test_web_tools(wd)

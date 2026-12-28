@@ -489,7 +489,42 @@ something is missing:
   reproducing it by hand: /osint (recon), /leadgen (local leads, passive audit,
   outreach drafts), /bug-hunt (a scouting wave), /ad (Active Directory), /crack
   (offline hashes), /reverse-engineer, and the /shodan-* family below.
-{shodan}{rce}"""
+{shodan}{rce}
+YOUR TOOLS, BY WHAT THEY ARE FOR — this is the whole set, not a sample. Read it
+before deciding a capability is missing, and pick by the shape of the job:
+
+{tools}
+{pentest}"""
+
+#: The one choice in the tool set that is routinely got wrong, and the reason
+#: the capability map exists at all.
+#:
+#: A model asked to test a live web application did its recon and then never
+#: opened the pentest browser. The schemas were in the request, but the prompt
+#: named ``browse`` and said nothing about ``pb_open`` — and a model reaches for
+#: the tool the prompt described. It used ``browse``, which opens a page, looks
+#: once and closes, and the session-shaped tool went unused. Naming the tools is
+#: not enough; the *choice* between the two has to be named as well.
+#:
+#: Rendered only when the mode can actually open a session. A plan-mode prompt
+#: that told the model to ``pb_open`` would be telling it to call a tool the
+#: mode withholds, which is worse than saying nothing.
+PENTEST_PROMPT = """
+**browse or pb_open?** This is the choice that matters most and the one most
+often got wrong. ``browse`` opens a page, looks at it once and closes the
+browser: right for *reading* a page, wrong for *testing* one. ``pb_open`` opens
+a session that stays open — cookies, localStorage and the logged-in state
+persist, the operator watches the same window, and every request the page makes
+is journaled. If the job involves logging in, clicking through a workflow,
+watching which API a button calls, replaying a request with a header changed, or
+anything you would otherwise do twice — it is ``pb_open``, not ``browse``. A
+pentest that never opens the pentest browser is a pentest done with one hand
+behind your back.
+
+**pb_close is not a one-way door.** It releases the browser and keeps the
+journal and the tamper rules; the next ``pb_open`` starts a fresh browser on the
+same session. Close it when you are done with a target, not to "reset" — and do
+not close it and then act surprised that the page is gone."""
 
 #: What the model is told about the shared RCE pane. Appended to the
 #: environment note, so it is a statement about where things are rather than a
@@ -1280,7 +1315,52 @@ class Agent:
             profiles="\n".join(profiles),
             shodan=shodan_note,
             rce=RCE_PROMPT,
+            tools=self._tool_map_note(),
+            pentest=self._pentest_note(),
         )
+
+    def _pentest_note(self) -> str:
+        """The browse-vs-pb_open guidance, only when the mode can open one.
+
+        A plan-mode prompt that told the model to ``pb_open`` would be telling
+        it to call a tool the mode withholds — worse than saying nothing, and
+        exactly the kind of contradiction that makes a model stop trusting the
+        prompt. See ``PENTEST_PROMPT``.
+        """
+        try:
+            deny = self._mode_policy().get("deny", set())
+        except Exception:  # noqa: BLE001
+            return ""
+        if "pb_open" in deny:
+            return ""
+        return PENTEST_PROMPT
+
+    def _tool_map_note(self) -> str:
+        """The tool set, grouped by what it is for, as the model is told it.
+
+        This is the fix for a real failure: a model asked to test a live web
+        application did its recon and then never opened the pentest browser.
+        The schemas were in the request, but the *prompt* named ``browse`` and
+        said nothing about ``pb_open`` — and a model reaches for the tool the
+        prompt described. It used ``browse``, which opens a page, looks once
+        and closes, and the session-shaped tool went unused.
+
+        Generated from the live mode's deny set, so a mode that cannot act on a
+        target is not told that it can. See ``tools.capability_map``.
+        """
+        try:
+            deny = set(self._mode_policy().get("deny", set()))
+            if not self.can_report:
+                deny |= tools_mod.HUNT_ONLY_TOOLS
+            if not self.can_hunt_read:
+                deny |= tools_mod.MAIN_ONLY_TOOLS
+            if not self.can_peer:
+                deny |= tools_mod.PEER_TOOLS
+            if getattr(self.cfg, "_suite", None) is None:
+                deny |= tools_mod.SUITE_TOOLS
+            return tools_mod.capability_map(deny=deny)
+        except Exception:  # noqa: BLE001 - a broken map must not break the prompt
+            return ""
 
     def _shodan_note(self, state: Path) -> str:
         """The Shodan specifics: where the key is, and what the plan allows.

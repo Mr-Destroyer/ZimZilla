@@ -1031,7 +1031,7 @@ the file up too.
 | `pb_net` | no | The network journal: every request, its status, its body, its response. |
 | `pb_tamper` | in some modes | Block, inject a header, replace a response or redirect — for every matching request. |
 | `pb_js` | no | Evaluate JavaScript in the page, with the page's own cookies. |
-| `pb_close` | no | Close the browser session (the journal is kept). |
+| `pb_close` | no | Close the browser session. The journal and the tamper rules are kept, and the next `pb_open` starts a fresh browser on the same session. |
 | `mcp_<server>_<tool>` | **yes** | Any tool from a connected MCP server. See [MCP](#mcp). |
 
 When a mode makes a tool ask first, you get a modal showing the exact command
@@ -2773,6 +2773,20 @@ Endpoints (4 unique, newest first):
   the net log would sit still while the page kept fetching.
 - Passwords are masked in the form report, so a value never reaches the journal.
 - Headless by default, matching `browse`. `ZIMZILLA_BROWSER_HEADED=1` watches it.
+- **`pb_close` is reversible.** There is one session per config, so the next
+  `pb_open` restarts the same object: a fresh browser, the same journal, the
+  same tamper rules. Only `pb_open` restarts — a `pb_see` on a closed session
+  says "open a page first" rather than silently starting a blank browser. A
+  session that *failed* to start is not retried, because retrying would fail
+  the same way and leak a thread per call.
+- **The prompt names the tools, not just the schemas.** The tool set is
+  rendered into the system prompt grouped by what it is for, generated from
+  `TOOL_SCHEMAS` so it cannot drift, and filtered by the live mode's deny set
+  so a read-only mode is not told it can act. This exists because of a real
+  failure: a model asked to test a live app did its recon and then never
+  opened the pentest browser, because the prompt named `browse` and said
+  nothing about `pb_open`. It used `browse` — open, look once, close — and the
+  session-shaped tool went unused. The prompt now names the choice explicitly.
 
 ---
 

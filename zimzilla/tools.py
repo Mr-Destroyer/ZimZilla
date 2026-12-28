@@ -1300,6 +1300,104 @@ IMAGEGEN_TOOLS = {"generate_image"}
 #: rule the LDXHub job tools follow.
 SKILL_TOOLS = {"skill_load", "skill_list"}
 
+#: The families the harness's tools fall into, as the model is told about them.
+#:
+#: This exists because of a real failure, and it is the same failure the
+#: environment note was written for. A model was asked to test a live web app,
+#: did its recon, and then never opened the pentest browser — because the
+#: *prompt* never named it. The tool schemas were in the request, but a model
+#: picks the tool the prompt described, and the prompt described ``browse``
+#: ("render a page and see it") and said nothing at all about ``pb_open``. So
+#: it used ``browse``, which opens a page, looks once and closes — the wrong
+#: shape for a session, and the reason the pentest browser looked unused.
+#:
+#: The map is generated from ``TOOL_SCHEMAS`` rather than written by hand, so a
+#: tool that is added, renamed or reworded updates the prompt with it. A
+#: hand-kept list is a list that goes stale, and a stale capability map is
+#: worse than none: it teaches the model that a tool it can see does not exist.
+#:
+#: Order matters. It is the order a job is done in — look, then act, then
+#: report — not the order the schemas happen to be declared in.
+TOOL_FAMILIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("Files and shell", "read, write, edit, search the tree, run commands",
+     ("bash", "read_file", "write_file", "edit_file", "glob", "grep",
+      "list_dir")),
+    ("The web, read-only", "search, fetch, render a page once and look at it",
+     ("search_web", "web_fetch", "browse", "watch_video")),
+    ("The pentest browser", "ONE LIVE SESSION you and the operator share — "
+     "log in, click, watch the XHR, tamper, replay",
+     ("pb_open", "pb_see", "pb_act", "pb_net", "pb_tamper", "pb_js",
+      "pb_close")),
+    ("The RCE pane", "a shared remote shell on the target",
+     ("rce_connect", "rce_listen", "rce_exec", "rce_sessions", "rce_history")),
+    ("The proxy workbench", "raw HTTP: repeater, intruder, crawl, intercept "
+     "(only inside /zimsuite)",
+     ("suite_history", "suite_flow", "suite_repeater", "suite_intruder",
+      "suite_crawl", "suite_urls", "suite_seed", "suite_intercept")),
+    ("Images and video", "look at, draw, generate, display, sample",
+     ("view_image", "draw_image", "generate_image", "show_image")),
+    ("Findings and campaigns", "report a confirmed bug, read a hunt's results",
+     ("report_finding", "hunt_findings")),
+    ("Documents", "LDXHub remote document jobs",
+     ("ldxhub_list", "ldxhub_structflow", "ldxhub_analyze", "ldxhub_extract",
+      "ldxhub_convert", "ldxhub_refine")),
+    ("Planning and skills", "track a long task, load an installed skill",
+     ("todo_set", "todo_recall", "todo_note", "skill_load", "skill_list")),
+    ("Other agents", "message another ZimZilla in a tmux pane",
+     ("agent_peers", "agent_send", "agent_inbox")),
+)
+
+
+def capability_map(*, deny: set[str] | None = None) -> str:
+    """The tool set as the model is told about it, grouped by what it is for.
+
+    *deny* is the mode's withheld set, so a mode that cannot act on a target
+    is not told it can. A family with nothing left in it is dropped rather
+    than printed empty — "the pentest browser: (nothing)" reads as a broken
+    harness, not as a mode restriction.
+
+    Each line is the tool's own first sentence, taken from its schema. That is
+    the point: the prompt and the schema cannot disagree, because the prompt is
+    built out of the schema.
+    """
+    deny = deny or set()
+    by_name = {t["name"]: t for t in TOOL_SCHEMAS + PEER_SCHEMAS}
+    lines: list[str] = []
+    for label, blurb, names in TOOL_FAMILIES:
+        rows = []
+        for name in names:
+            if name in deny or name not in by_name:
+                continue
+            desc = _first_sentence(by_name[name].get("description", ""))
+            rows.append(f"    {name:<18} {desc}")
+        if not rows:
+            continue
+        lines.append(f"- **{label}** — {blurb}")
+        lines.extend(rows)
+    return "\n".join(lines)
+
+
+def _first_sentence(text: str, limit: int = 110) -> str:
+    """The first sentence of a tool description, on one line, capped.
+
+    The full description is in the schema the model already has. This is the
+    index, and an index that repeats the whole entry is not an index.
+
+    The sentence split is deliberately conservative: a period only ends a
+    sentence when the next word starts with a capital. Splitting on every
+    ``". "`` cut ``glob``'s description at its own ``e.g.`` and produced
+    "Find files by glob pattern (e.g." — an index entry that says nothing.
+    """
+    flat = " ".join((text or "").split())
+    if not flat:
+        return ""
+    for m in re.finditer(r"\.\s+(?=[A-Z])", flat):
+        flat = flat[: m.start() + 1]
+        break
+    if len(flat) > limit:
+        flat = flat[: limit - 1].rstrip() + "…"
+    return flat
+
 #: ``ldxhub_list`` is deliberately *not* in the gated set. The catalogs are
 #: public and unauthenticated, so listing them works before a key exists —
 #: which is exactly when knowing what is on offer is most useful. Gating it
