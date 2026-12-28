@@ -2452,6 +2452,19 @@ class Agent:
                 anthropic.InternalServerError,
                 anthropic.APITimeoutError,
             ) as e:
+                # A 5xx from the *image path* is not a busy model, and the
+                # backoff below cannot help it: the screening service is down,
+                # so the identical request fails identically. Drop the picture
+                # and retry at once — the tool that produced it also returned
+                # the page as text, so the turn still does its work. Checked
+                # before the attempt counter so this costs no retries at all.
+                if (not self._images_dropped
+                        and images_mod.image_path_down(e)
+                        and images_mod.has_images(self.messages)):
+                    self._images_dropped = True
+                    self.messages, dropped = images_mod.strip_images(self.messages)
+                    yield ({"type": "images_dropped", "count": dropped}, None)
+                    continue
                 # Every 429 is retried, window or burst. A window 429 used to
                 # surface on the first hit, but a rate limit that clears on its
                 # own a few seconds later (or on the next allowance tick) should
@@ -2461,6 +2474,34 @@ class Agent:
                 # poking the window early.
                 attempt += 1
                 if attempt >= max_attempts:
+                    # Every retry is spent and the endpoint is still failing on
+                    # its own side. If this request carried images, they are the
+                    # one thing left to change: a vision path can be down while
+                    # the text path is healthy, and the tool that produced the
+                    # picture also returned the page as text, so reading it
+                    # blind beats failing the turn.
+                    #
+                    # Measured 2026-12-28 on ``integrate.api.nvidia.com``:
+                    # ``nvidia/nemotron-3.5-super-vl-120b-a12b`` answered
+                    # ``503 {"error":{"message":"content safety screening is
+                    # temporarily unavailable"}}`` to *every* request carrying an
+                    # image for over twenty minutes, while text to the same model
+                    # answered 200 in under a second. A ``/pentest-browser`` turn
+                    # therefore spent five retries and then died on a raw
+                    # ``InternalServerError`` — reported by the operator as "my
+                    # nvidia models keep saying rate limited" — when the page was
+                    # readable as text all along.
+                    #
+                    # One retry only, and only when there is an image to drop: a
+                    # genuine outage fails again immediately and is reported as
+                    # it always was.
+                    if (not self._images_dropped
+                            and images_mod.has_images(self.messages)):
+                        self._images_dropped = True
+                        self.messages, dropped = images_mod.strip_images(
+                            self.messages)
+                        yield ({"type": "images_dropped", "count": dropped}, None)
+                        continue
                     raise
                 delay = _retry_delay(e, attempt)
                 reason = (f"rate limited (429)" if isinstance(e, anthropic.RateLimitError)
@@ -2548,6 +2589,31 @@ class Agent:
                 status = int(getattr(e, "status_code", 0) or 0)
                 if status in (401, 402, 403, 429) or "activation_required" in str(e):
                     return "Respan: " + respan_mod.explain_error(status, str(e))
+            except Exception:  # noqa: BLE001 - a hint must not mask the error
+                pass
+
+        # NVIDIA's 429 and its image-screening 503 are both shapes the generic
+        # branches below get wrong, and both were reported by the operator as
+        # "my nvidia models keep saying rate limited". Its own module knows what
+        # the endpoint actually does — a per-model burst limiter that clears in
+        # seconds, and a vision path that can be down while text is healthy — so
+        # the wording comes from there rather than from a provider it was first
+        # written against. Only the statuses that module has something specific
+        # to say about are routed; everything else falls through unchanged.
+        if base_url and "integrate.api.nvidia.com" in base_url.lower():
+            try:
+                from . import nvidia as nv_mod
+                status = int(getattr(e, "status_code", 0) or 0)
+                text = str(e).lower()
+                # 401 is deliberately NOT routed: the generic branch below
+                # names the exact command (`/nvidia-api-setup <key>`), which is
+                # more than this module's own sentence says. 404 is routed only
+                # when the body is NVIDIA's "not found for account" — a plain
+                # 404 is a wrong URL, and the generic sentence is right about
+                # that.
+                if (status in (429, 503, 410)
+                        or (status == 404 and "not found for account" in text)):
+                    return "NVIDIA: " + nv_mod.explain_error(status, str(e))
             except Exception:  # noqa: BLE001 - a hint must not mask the error
                 pass
 

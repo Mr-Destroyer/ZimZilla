@@ -2804,9 +2804,10 @@ class ZimZillaApp(App):
             )
 
         elif etype == "images_dropped":
-            # The route is text-only and refused the screenshot. The tool's
-            # text is still worth having, so the turn carries on and this says
-            # exactly what was lost rather than showing a bare 400.
+            # The route refused the screenshot — either it is text-only, or its
+            # image path is down. The tool's text is still worth having, so the
+            # turn carries on and this says exactly what was lost rather than
+            # showing a bare 400 or a 503 the operator cannot act on.
             self._flush_stream(chat, p)
             n = ev.get("count") or 0
             self._sys_line(
@@ -7916,8 +7917,8 @@ class ZimZillaApp(App):
                 t.append("  get a key at  ", style=p.dim)
                 t.append("https://build.nvidia.com\n", style=p.primary)
                 t.append("  keys start    ", style=p.dim)
-                t.append(f"{mod.KEY_PREFIX}  · free developer tier, ~40 req/min\n",
-                         style=p.dim)
+                t.append(f"{mod.KEY_PREFIX}  · free developer tier, burst-limited "
+                         "per model\n", style=p.dim)
             if kind == "inferx":
                 t.append("  get a key at  ", style=p.dim)
                 t.append("https://model.inferx.net\n", style=p.primary)
@@ -9229,14 +9230,29 @@ class ZimZillaApp(App):
             # all of them measured against the live endpoint on 2026-10-22.
             t.append(
                 "  free = the developer tier, not a per-model price: calls draw "
-                "on the\n  account's trial allowance (~40 req/min). The catalog "
-                "publishes no\n  pricing, so nothing here is billed per token\n",
+                "on the\n  account's trial allowance. The catalog publishes no "
+                "pricing, so nothing\n  here is billed per token\n",
                 style=p.dim)
             t.append(
                 "  the catalog lists models this account cannot call — those "
                 "answer 404\n  \"not found for account\"; a retired one answers "
                 "410; a busy one 503.\n  If a model refuses, that is why, and "
                 "the message says which\n", style=p.dim)
+            # Measured 2026-12-28, and the reason a /pentest-browser session
+            # read as "rate limited" on every model: the 429 is a per-model
+            # burst limiter that clears in seconds, and a vision model's image
+            # path can be down (503 "content safety screening") while its text
+            # path answers in under a second. Both are worth knowing before
+            # picking a model for a screenshot-heavy session.
+            t.append(
+                "  a 429 here is a per-model burst limiter, not a spent "
+                "allowance — it\n  clears in seconds and another model on the "
+                "same key answers at once\n", style=p.dim)
+            t.append(
+                "  a vision model can refuse images while its text works: the "
+                "screening\n  service answers 503 and the harness drops the "
+                "picture, so a screenshot\n  session reads the page as text "
+                "instead of failing\n", style=p.dim)
             t.append(
                 "  ids are provider/model and go on the wire unchanged — no "
                 "prefix to add\n", style=p.dim)

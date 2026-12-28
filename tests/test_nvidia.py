@@ -422,10 +422,29 @@ def test_explain_error_shapes() -> None:
               404, '{"detail":"Function \'a\': Not found for account \'b\'"}'))
     check("explain: 410 says retired",
           "retired" in nv.explain_error(410, ""))
-    check("explain: 429 names the tier limit",
-          "40" in nv.explain_error(429, ""))
+    # Measured 2026-12-28: the 429 body is {"status":429,"title":"Too Many
+    # Requests"} — no window words, no Retry-After — and what the endpoint
+    # actually does is a per-model burst limiter that clears in about seven
+    # seconds while another model on the same key answers immediately. The old
+    # sentence ("the developer tier is ~40 requests/minute") read as a spent
+    # allowance and sent the operator looking for a new provider.
+    burst = nv.explain_error(429, '{"status":429,"title":"Too Many Requests"}')
+    check("explain: 429 says it is a burst that clears in seconds",
+          "burst" in burst and "seconds" in burst, burst)
+    check("explain: 429 says the key and account are fine",
+          "key" in burst and "fine" in burst, burst)
+    check("explain: 429 says another model answers immediately",
+          "another model" in burst, burst)
     check("explain: 503 says capacity",
           "capacity" in nv.explain_error(503, ""))
+    # The screening 503 is a different failure: the vision path is down while
+    # text works. Measured on nemotron-3.5-super-vl-120b-a12b, 2026-12-28.
+    screening = nv.explain_error(
+        503, '{"error":{"message":"content safety screening is temporarily unavailable"}}')
+    check("explain: the screening 503 is not reported as capacity",
+          "capacity" not in screening, screening)
+    check("explain: the screening 503 says text still works",
+          "text" in screening, screening)
     check("explain: an unknown status keeps its detail",
           "boom" in nv.explain_error(500, '{"detail":"boom"}'))
     check("explain: an empty body still answers",

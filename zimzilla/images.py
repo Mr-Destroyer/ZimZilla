@@ -502,7 +502,24 @@ def trim_images(messages: list[dict], keep: int = MAX_PER_REQUEST
 
 
 _IMAGE_WORDS = ("image", "vision", "multimodal", "media type", "pixel",
-                "base64", "image_url", "content block")
+                "base64", "image_url", "content block", "text-only",
+                "text only")
+
+#: Words that mean the provider refused the image rather than the request.
+#: "not enabled" is NVIDIA's wording — measured against
+#: ``integrate.api.nvidia.com``, which answers a 400
+#: ``"Received multimodal data but multimodal processing is not enabled. Use
+#: --enable-multimodal flag to enable multimodal processing."`` for a model
+#: whose deployment has vision switched off. Without it here the harness read
+#: that as a plain bad request and failed the turn, so a `/pentest-browser`
+#: session on an NVIDIA model died on the first screenshot instead of dropping
+#: the picture and reading the page as text.
+_IMAGE_REJECTIONS = (
+    "not supported", "unsupported", "invalid", "too large", "exceed",
+    "only text", "text-only", "does not support", "cannot process",
+    "unable to process", "not allowed", "unexpected", "must be",
+    "not enabled", "not available", "disabled", "not permitted",
+)
 
 
 def image_error(exc: Exception) -> bool:
@@ -515,11 +532,38 @@ def image_error(exc: Exception) -> bool:
     msg = str(exc).lower()
     if not any(word in msg for word in _IMAGE_WORDS):
         return False
-    return any(word in msg for word in (
-        "not supported", "unsupported", "invalid", "too large", "exceed",
-        "only text", "text-only", "does not support", "cannot process",
-        "unable to process", "not allowed", "unexpected", "must be",
-    ))
+    return any(word in msg for word in _IMAGE_REJECTIONS)
+
+
+#: A 5xx that is really the *vision path* being down rather than the model
+#: being busy. Measured 2026-12-28 on ``integrate.api.nvidia.com``:
+#: ``nvidia/nemotron-3.5-super-vl-120b-a12b`` answered
+#: ``503 {"error":{"message":"content safety screening is temporarily
+#: unavailable"}}`` to every request carrying an image for over twenty minutes,
+#: while text to the same model answered 200 in under a second.
+#:
+#: This is worth its own predicate because the retry policy treats a 5xx as
+#: transient and backs off five times — about fifty seconds — before giving up.
+#: For this shape the retries cannot help: the screening service is down, not
+#: busy, and the same request will fail identically. Dropping the image on the
+#: first hit is the difference between a turn that reads the page as text and
+#: one that stalls for a minute and then dies.
+_IMAGE_PATH_DOWN = ("content safety screening", "safety screening",
+                    "image screening", "vision service")
+
+
+def image_path_down(exc: Exception) -> bool:
+    """Whether *exc* is a 5xx from the image path rather than a busy model.
+
+    Requires a 5xx status *and* one of the screening phrases, so an ordinary
+    ``503 ResourceExhausted`` — a genuinely busy worker, which the retry policy
+    should keep backing off on — is not mistaken for it.
+    """
+    status = int(getattr(exc, "status_code", 0) or 0)
+    if status < 500:
+        return False
+    msg = str(exc).lower()
+    return any(phrase in msg for phrase in _IMAGE_PATH_DOWN)
 
 
 def describe(prepared: Prepared | None) -> str:

@@ -48,6 +48,27 @@ explicitly rather than guessed at:
    harness's cost line reads ``free`` instead of billing a model at
    ``DEFAULT_PRICE``.
 
+   **The limiter is a per-model burst, not a spent allowance.** Measured
+   2026-12-28: about 34 rapid calls to one model then ``429`` with the body
+   ``{"status":429,"title":"Too Many Requests"}`` — no window words, no
+   ``Retry-After`` — clearing in roughly seven seconds, while a *different*
+   model on the same key answered 200 immediately. Streaming requests were not
+   limited at all: 40 of them in 77 seconds, none refused, and a streaming call
+   answered 200 while a non-streaming one to the same model was 429ing. So the
+   sentence :func:`explain_error` returns says "seconds, and this model only",
+   because the generic "your free tier is throttled, pick another model" reads
+   as an exhausted account and sends the operator looking for a new provider
+   when waiting a moment is the whole fix.
+
+   **A vision model's image path can be down while its text path is healthy.**
+   Also measured 2026-12-28: ``nemotron-3.5-super-vl-120b-a12b`` answered
+   ``503 {"error":{"message":"content safety screening is temporarily
+   unavailable"}}`` to *every* request carrying an image for over twenty
+   minutes, while text to the same model answered 200 in under a second. That
+   is what broke ``/pentest-browser`` — five retries, then a raw
+   ``InternalServerError`` — and it is why ``images.image_path_down`` exists:
+   the picture is dropped on the first hit and the page read as text.
+
 2. **There is no context window.** :data:`CONTEXT_LENGTHS` carries the figure
    from NVIDIA's own model page for the ids where it was read, and
    :data:`DEFAULT_CONTEXT` (128K) answers for the rest. The direction of that
@@ -620,7 +641,28 @@ def explain_error(status: int, body: str) -> str:
     if status == 410 or "end of life" in lowered:
         return "this model has been retired by NVIDIA — pick another model"
     if status == 429:
-        return "rate limited (429) — the developer tier is ~40 requests/minute"
+        # Measured 2026-12-28: the body is ``{"status":429,"title":"Too Many
+        # Requests"}`` — no window words, no ``Retry-After``, nothing that says
+        # how long. What the endpoint actually does is a **per-model burst
+        # limiter**: ~34 rapid calls then 429, clearing in about seven seconds,
+        # while a different model on the same key answers 200 immediately. So
+        # the sentence has to say "seconds, and this model only" — the generic
+        # "your free tier is throttled, pick another model" reads as a spent
+        # allowance and sends the operator looking for a new provider when
+        # waiting a moment is the whole fix.
+        return ("rate limited (429) — NVIDIA's per-model burst limiter, which "
+                "clears in seconds. The key and the account are fine, and "
+                "another model on the same key answers immediately")
+    if "content safety screening" in lowered:
+        # A distinct 503, and the one that broke ``/pentest-browser``: the
+        # vision path's screening service is down, so *every* request carrying
+        # an image fails while text to the same model answers in under a
+        # second. Measured 2026-12-28 on ``nemotron-3.5-super-vl-120b-a12b``,
+        # for over twenty minutes. Saying "at capacity" here would be wrong —
+        # the model is up, and the fix is to read the page as text.
+        return ("NVIDIA's image screening is down for this model (503) — text "
+                "still works, so the picture is dropped and the page read as "
+                "text. Retry the image later")
     if status == 503 or "resourceexhausted" in lowered:
         return "NVIDIA is at capacity for this model (503) — retry shortly"
     if detail:

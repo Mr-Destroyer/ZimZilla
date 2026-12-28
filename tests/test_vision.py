@@ -183,6 +183,44 @@ def test_images(tmp: Path) -> None:
     check("image: a model-name 404 is not an image rejection",
           not images.image_error(Exception("Model 'nope' not found")))
 
+    # NVIDIA's wording, measured 2026-12-28 against integrate.api.nvidia.com.
+    # "multimodal" matched the image words but "not enabled" was missing from
+    # the rejection list, so a /pentest-browser turn on a text-only NVIDIA
+    # deployment died on the first screenshot instead of dropping it and
+    # reading the page as text.
+    nvidia_400 = Exception(
+        "Received multimodal data but multimodal processing is not enabled. "
+        "Use --enable-multimodal flag to enable multimodal processing.")
+    check("image: NVIDIA's 'multimodal ... not enabled' is a rejection",
+          images.image_error(nvidia_400))
+    check("image: a bare 'this model is text-only' is a rejection",
+          images.image_error(Exception("This model is text-only.")))
+    check("image: a context overflow is still not an image rejection",
+          not images.image_error(Exception(
+              "This model's maximum context length is 8192 tokens, you "
+              "requested 9000 tokens")))
+
+    # The vision path being *down* is a different failure from the model being
+    # busy, and it is the one that broke /pentest-browser: NVIDIA answered
+    # 503 "content safety screening is temporarily unavailable" to every
+    # request carrying an image for over twenty minutes while text to the same
+    # model answered 200 in under a second. The retry policy backs off five
+    # times on a 5xx — about fifty seconds — which cannot help a service that
+    # is down rather than busy, so this is checked before the attempt counter.
+    class _Status(Exception):
+        def __init__(self, message: str, status: int) -> None:
+            super().__init__(message)
+            self.status_code = status
+
+    check("image: NVIDIA's screening 503 is the image path being down",
+          images.image_path_down(_Status(
+              "content safety screening is temporarily unavailable", 503)))
+    check("image: a busy worker 503 is NOT the image path being down",
+          not images.image_path_down(_Status("ResourceExhausted", 503)))
+    check("image: a 400 is never the image path being down",
+          not images.image_path_down(_Status(
+              "content safety screening is temporarily unavailable", 400)))
+
     history = [{"role": "user", "content": [{"type": "text", "text": str(i)},
                                             block]} for i in range(10)]
     trimmed, removed = images.trim_images(history, keep=3)

@@ -49,6 +49,7 @@ sys.path.insert(0, str(ROOT))
 
 import anthropic  # noqa: E402
 
+from zimzilla import images  # noqa: E402
 from zimzilla.agent import Agent  # noqa: E402
 from zimzilla.config import Config  # noqa: E402
 
@@ -920,6 +921,249 @@ def test_param_rejection_is_not_a_model_name_problem() -> None:
           "/model" in typo_msg, typo_msg)
 
 
+# ---------------------------------------------------------------------------
+# The image path being down: a 5xx that must not be retried five times
+# ---------------------------------------------------------------------------
+
+def _png_file(tmp: Path) -> Path:
+    """A real 8x8 PNG on disk, so ``images.placeholder`` returns a real block."""
+    import struct
+    import zlib
+
+    raw = b"".join(b"\x00" + bytes((200, 30, 30)) * 8 for _ in range(8))
+
+    def chunk(tag: bytes, body: bytes) -> bytes:
+        return (struct.pack(">I", len(body)) + tag + body
+                + struct.pack(">I", zlib.crc32(tag + body) & 0xffffffff))
+
+    data = (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+    path = tmp / "screening-fixture.png"
+    path.write_bytes(data)
+    return path
+
+
+def _server_error(message: str, status: int = 503):
+    """A 5xx shaped the way the SDK builds one."""
+    import httpx2
+
+    req = httpx2.Request("POST", "http://127.0.0.1:4001/v1/messages")
+    resp = httpx2.Response(
+        status, request=req,
+        json={"type": "error", "error": {"type": "api_error", "message": message}})
+    cls = (anthropic.InternalServerError if status >= 500
+           else anthropic.APIStatusError)
+    return cls(message, response=resp,
+               body={"type": "error",
+                     "error": {"type": "api_error", "message": message}})
+
+
+class _ScreeningDownStream:
+    """Fails every request that carries an image, succeeds without one.
+
+    This is NVIDIA's actual behaviour, measured 2026-12-28 against
+    ``integrate.api.nvidia.com``: ``nemotron-3.5-super-vl-120b-a12b`` answered
+    ``503 {"error":{"message":"content safety screening is temporarily
+    unavailable"}}`` to every request carrying an image for over twenty
+    minutes, while text to the same model answered 200 in under a second.
+
+    The fake reads the request the way the real endpoint does — it looks for an
+    image in the messages — so a fix that merely retries the same body fails
+    here, and it counts the attempts so the test can prove the picture was
+    dropped on the FIRST hit rather than after five backoffs.
+    """
+
+    def __init__(self) -> None:
+        self.attempts = 0
+        self.with_image = 0
+        self.finals = 0
+
+    def stream(self, **kw):
+        self.attempts += 1
+        has = any(
+            isinstance(b, dict) and b.get("type") == "image"
+            for m in (kw.get("messages") or [])
+            for b in (m.get("content") or [])
+            if isinstance(m.get("content"), list)
+        )
+        if has:
+            self.with_image += 1
+        return _ScreeningCtx(self, has)
+
+    async def get_final_message(self):
+        self.finals += 1
+        return _done("Read the page as text.")
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise StopAsyncIteration
+
+
+class _ScreeningCtx:
+    def __init__(self, owner: _ScreeningDownStream, has_image: bool) -> None:
+        self.owner = owner
+        self.has_image = has_image
+
+    async def __aenter__(self):
+        if self.has_image:
+            raise _server_error("content safety screening is temporarily unavailable")
+        return self.owner
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise StopAsyncIteration
+
+
+async def test_a_down_image_path_drops_the_picture_at_once(tmp: Path) -> None:
+    """A 503 from the vision path must not cost five retries and then the turn.
+
+    The reported failure: ``/pentest-browser`` on an NVIDIA vision model spent
+    five backoffs — about fifty seconds — and then died on a raw
+    ``InternalServerError``, which the operator read as "my nvidia models keep
+    saying rate limited". The screening service was down, not busy, so no
+    amount of backing off could help; the page was readable as text the whole
+    time.
+    """
+    agent = Agent(_cfg(tmp))
+    stream = _ScreeningDownStream()
+
+    class _Client:
+        def __init__(self):
+            self.messages = self
+
+        def stream(self, **kw):
+            return stream.stream(**kw)
+
+    agent._client = _Client()
+    # A real image block, built by the image layer rather than hand-written:
+    # ``has_images`` and ``strip_images`` both read the internal shape, and a
+    # hand-rolled dict that does not match it would make this test pass while
+    # the real path stayed broken.
+    block = images.placeholder(_png_file(tmp))
+    check("screening: the fixture image is a real placeholder",
+          isinstance(block, dict) and block.get("type") == "image", str(block))
+    agent.messages = [{"role": "user", "content": [
+        {"type": "text", "text": "What is on this page?"}, block]}]
+
+    events = await _drive(agent, "What is on this page?")
+
+    check("screening: the picture is dropped",
+          any(e.get("type") == "images_dropped" for e in events),
+          str(_kinds(events)))
+    check("screening: it is dropped on the FIRST hit, not after five backoffs",
+          stream.with_image == 1, f"image requests={stream.with_image}")
+    check("screening: no retry was spent on it",
+          not [e for e in events if e.get("type") == "retry"],
+          str([e for e in events if e.get("type") == "retry"]))
+    check("screening: the turn still completes",
+          any(e.get("type") == "turn_end" for e in events), str(_kinds(events)))
+    check("screening: no error was reported",
+          not [e for e in events if e.get("type") == "error"],
+          str([e for e in events if e.get("type") == "error"]))
+    check("screening: the retry carried no image",
+          stream.finals == 1, f"finals={stream.finals}")
+
+
+async def test_a_busy_worker_503_is_still_retried(tmp: Path) -> None:
+    """The image-path branch must not swallow a genuinely busy model.
+
+    ``503 ResourceExhausted`` is a worker at capacity: the retry policy is
+    right to back off on it, and dropping the picture would be a wrong answer
+    to a temporary condition.
+    """
+    agent = Agent(_cfg(tmp))
+    stream = _ScreeningDownStream()
+
+    class _Client:
+        def __init__(self):
+            self.messages = self
+
+        def stream(self, **kw):
+            return stream.stream(**kw)
+
+    agent._client = _Client()
+    agent.messages = [{"role": "user", "content": [
+        {"type": "text", "text": "hi"}, images.placeholder(_png_file(tmp))]}]
+
+    # A busy worker: the same 5xx status, a different sentence.
+    original = _ScreeningCtx.__aenter__
+
+    async def busy(self):
+        if self.has_image:
+            raise _server_error("ResourceExhausted")
+        return self.owner
+
+    _ScreeningCtx.__aenter__ = busy
+    try:
+        events = await _drive(agent, "hi")
+    finally:
+        _ScreeningCtx.__aenter__ = original
+
+    retries = [e for e in events if e.get("type") == "retry"]
+    check("busy: a capacity 503 is retried, not treated as a blind route",
+          len(retries) == 4, str(_kinds(events)))
+    # The picture is dropped only AFTER the retries are spent, as a last
+    # resort — not on the first hit. The order is the whole assertion: a
+    # capacity 503 must be given its backoffs before the harness gives up on
+    # the image, which is the opposite of the screening case above.
+    kinds = _kinds(events)
+    dropped_at = kinds.index("images_dropped") if "images_dropped" in kinds else -1
+    check("busy: the picture is dropped only after the retries are spent",
+          dropped_at > 0 and kinds[:dropped_at].count("retry") == 4,
+          str(kinds))
+
+
+def test_nvidia_error_wording() -> None:
+    """NVIDIA's 429 and screening 503 must not read as a spent allowance.
+
+    Measured 2026-12-28: the 429 body is ``{"status":429,"title":"Too Many
+    Requests"}`` — no window words, no ``Retry-After`` — and what the endpoint
+    actually does is a per-model burst limiter that clears in about seven
+    seconds while another model on the same key answers immediately. The
+    generic branch said "this model's free tier is throttled, another free
+    model will usually answer now", which reads as a spent allowance and sends
+    the operator looking for a new provider.
+    """
+    base = "https://integrate.api.nvidia.com/v1"
+
+    burst = _rate_limited('{"status":429,"title":"Too Many Requests"}')
+    msg = Agent._friendly_error(burst, base, "openai")
+    check("nvidia 429: it says the limiter is a burst",
+          "burst" in msg, msg)
+    check("nvidia 429: it says the key is fine",
+          "key" in msg and "fine" in msg, msg)
+    check("nvidia 429: it does not claim the free tier is spent",
+          "free tier is throttled" not in msg, msg)
+
+    screening = _server_error("content safety screening is temporarily unavailable")
+    msg = Agent._friendly_error(screening, base, "openai")
+    check("nvidia 503: the screening outage is named",
+          "screening" in msg, msg)
+    check("nvidia 503: it says text still works",
+          "text" in msg, msg)
+    check("nvidia 503: it is not reported as capacity",
+          "at capacity" not in msg, msg)
+
+    # A busy worker keeps the capacity sentence.
+    busy = _server_error("ResourceExhausted")
+    check("nvidia 503: a busy worker still reads as capacity",
+          "capacity" in Agent._friendly_error(busy, base, "openai"))
+
+    # And another route's 429 is untouched by the NVIDIA branch.
+    other = Agent._friendly_error(burst, "https://api.openrouter.ai/v1", "openai")
+    check("nvidia 429: another route keeps the generic wording",
+          "burst" not in other, other)
+
+
 async def test_compaction_survives_a_param_rejecting_model(tmp: Path) -> None:
     """/compact sends `temperature` too, and must cope with a model that refuses it.
 
@@ -991,6 +1235,9 @@ async def main() -> int:
         await test_window_429_retries_until_spent(tmp)
         await test_rejected_param_is_dropped_and_retried(tmp)
         test_param_rejection_is_not_a_model_name_problem()
+        test_nvidia_error_wording()
+        await test_a_down_image_path_drops_the_picture_at_once(tmp)
+        await test_a_busy_worker_503_is_still_retried(tmp)
         await test_compaction_survives_a_param_rejecting_model(tmp)
 
     failed = [n for n, ok, _ in RESULTS if not ok]
