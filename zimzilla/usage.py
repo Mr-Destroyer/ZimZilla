@@ -44,6 +44,73 @@ def _bucket(container: dict, key: str) -> dict:
     return bucket
 
 
+#: Vendor prefixes a gateway puts in front of a model id. Stripped when
+#: canonicalising, because ``nous/deepseek-v4.1-flash`` and
+#: ``deepseek-v4.1-flash`` are the same model reached through two routes.
+#: The gateway's own name is in here too (``nous/``, ``deepseek/``): a free
+#: tier that prefixes the vendor is still the same weights.
+_VENDOR_PREFIXES = ("deepseek-ai/", "moonshotai/", "minimaxai/", "inclusionai/",
+                    "baidu/", "nvidia/", "meta-llama/", "mistralai/",
+                    "qwen/", "google/", "openai/", "anthropic/", "z-ai/",
+                    "thudm/", "01-ai/", "x-ai/", "cohere/",
+                    "nous/", "deepseek/", "moonshot/", "minimax/",
+                    "zhipu/", "alibaba/", "stepfun/", "tencent/")
+
+#: Suffixes a gateway appends to say which snapshot answered. They rotate, so
+#: they are not part of the model's identity for accounting purposes.
+_VARIANT_SUFFIXES = (":free", "-free", ":beta", "-preview", "-latest")
+
+
+def canonical_model(model: str) -> str:
+    """One model, one key — the name the ledger groups by.
+
+    The same model arrives under a different string depending on the route:
+    ``deepseek-ai/DeepSeek-V4.1-Flash-1017`` from a direct upstream,
+    ``deepseek-v4.1-flash-1214`` from a gateway's alias, and
+    ``nous/deepseek-v4.1-flash-1214-free`` from a free tier. Recorded verbatim
+    that is three rows in ``/usage`` for one model, and the operator's question
+    — "how much have I spent on this model" — has no single answer.
+
+    So the key is the leaf name, lowercased, with the vendor prefix and the
+    free/preview marker removed. What is deliberately *kept* is the snapshot
+    number (``-1017``, ``-1214``) and a real variant marker (``-uncensored``):
+    those are different weights, and merging them would be a lie in the other
+    direction.
+
+    Lowercased because the same id arrives cased differently by route —
+    ``DeepSeek-V4.1-Flash-1017`` from one upstream and
+    ``deepseek-v4.1-flash-1017`` from another — and a case difference is not a
+    different model.
+
+    Conservative on purpose — it only strips a prefix it recognises and a
+    suffix it recognises, and leaves anything else alone. A model id it does not
+    understand is recorded exactly as it arrived, which is the safe failure: a
+    slightly redundant row beats two different models silently merged.
+    """
+    name = (model or "").strip()
+    if not name:
+        return "unknown"
+    lowered = name.lower()
+    for prefix in _VENDOR_PREFIXES:
+        if lowered.startswith(prefix):
+            name = name[len(prefix):]
+            lowered = name.lower()
+            break
+    # Repeatedly, because a gateway can stack them: `ernie-5.5-flash-preview:free`
+    # carries both a preview marker and a free marker, and stripping one per
+    # pass would make the merge depend on how many times the ledger was loaded.
+    changed = True
+    while changed:
+        changed = False
+        for suffix in _VARIANT_SUFFIXES:
+            if lowered.endswith(suffix) and len(lowered) > len(suffix):
+                name = name[: -len(suffix)]
+                lowered = name.lower()
+                changed = True
+                break
+    return lowered or "unknown"
+
+
 def format_tokens(value: int) -> str:
     value = int(value or 0)
     if value >= 1_000_000_000:
@@ -87,6 +154,47 @@ class UsageStats:
                 self.data[name] = value
         self.data["first"] = float(payload.get("first") or 0.0)
         self.data["last"] = float(payload.get("last") or 0.0)
+        self._merge_model_keys()
+
+    def _merge_model_keys(self) -> None:
+        """Fold the model rows that are the same model under different names.
+
+        A ledger written before :func:`canonical_model` existed holds one row
+        per *spelling*: the operator's own had ten for DeepSeek alone, so
+        ``/usage`` showed the same model four times and no row was the real
+        total. Merging on load fixes the history as well as the future — the
+        alternative is a ledger that is only correct from today onward, which
+        is not what "all time" means.
+
+        Idempotent: a ledger already in canonical form merges nothing, so this
+        costs one pass over a handful of keys on every load.
+        """
+        models = self.data.get("models")
+        if not isinstance(models, dict) or not models:
+            return
+        merged: dict[str, dict] = {}
+        changed = False
+        for key, bucket in models.items():
+            if not isinstance(bucket, dict):
+                continue
+            name = canonical_model(key)
+            if name != key:
+                changed = True
+            target = merged.get(name)
+            if target is None:
+                merged[name] = dict(bucket)
+                continue
+            # Same model, two spellings: add the counters, keep the later
+            # timestamp so "last used" still means the last time it ran.
+            for field_name in ("turns", "input", "output"):
+                target[field_name] = (int(target.get(field_name) or 0)
+                                      + int(bucket.get(field_name) or 0))
+            target["cost"] = (float(target.get("cost") or 0.0)
+                              + float(bucket.get("cost") or 0.0))
+            target["last"] = max(float(target.get("last") or 0.0),
+                                 float(bucket.get("last") or 0.0))
+        if changed:
+            self.data["models"] = merged
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,7 +216,7 @@ class UsageStats:
     # ---- recording --------------------------------------------------------
     def record(self, model: str, source: str, input_tokens: int,
                output_tokens: int, cost: float, *, when: float | None = None) -> None:
-        model = (model or "unknown").strip() or "unknown"
+        model = canonical_model(model)
         source = (source or "unknown").strip() or "unknown"
         input_tokens = max(0, int(input_tokens or 0))
         output_tokens = max(0, int(output_tokens or 0))

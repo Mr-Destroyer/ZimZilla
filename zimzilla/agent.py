@@ -2310,6 +2310,15 @@ class Agent:
             "output": turn_out,
             "cost": turn_cost,
             "model": self.cfg.model,
+            # The prompt size this turn actually sent, estimated when the route
+            # reports no usage block. ``input`` above is the *billed* figure and
+            # stays 0 on such a route — deliberately, so no charge is invented
+            # for a free endpoint. But the tokens were still spent, and the
+            # ledger is a record of work done, not of money owed: without this
+            # the ten turns in the operator's ledger that read 0 in / 0 out are
+            # exactly the turns that ran on a route with no usage block.
+            "context": self._last_input_tokens,
+            "estimated": turn_in == 0 and self._last_input_tokens > 0,
         }
 
     # ---- streaming with retry --------------------------------------------

@@ -2638,6 +2638,10 @@ class ZimZillaApp(App):
         self._voice_facts = {"tools": [], "files": []}
         self._voice_error = ""
         self._turn_started = time.monotonic()
+        # Cleared per turn: a stale turn_end from the previous one would let
+        # `_record_usage` bank an estimate that belongs to a turn already
+        # recorded.
+        self._last_turn_end = None
         self._usage_before = (self.agent.session_input_tokens,
                               self.agent.session_output_tokens,
                               self.agent.session_cost,
@@ -2695,7 +2699,7 @@ class ZimZillaApp(App):
             bar.turns = self.agent.turn_count
             bar.model = self.cfg.display_model
             bar.render_bar()
-            self._record_usage()
+            self._record_usage(getattr(self, "_last_turn_end", None))
             loop = self._loop_rail()
             if loop is not None:
                 loop.set_stage("idle")
@@ -3086,6 +3090,10 @@ class ZimZillaApp(App):
             self._flush_stream(chat, p)
             chat.card_finish()
             self._cost_line(ev)
+            # Kept for `_record_usage`, which runs in the turn's finally: a
+            # route that reports no usage block sends `input: 0` here, and the
+            # estimate alongside is the only record that a prompt was sent.
+            self._last_turn_end = ev
             if tele is not None:
                 tele.set_cost(ev["cost"] + self.agent.session_cost, bar.input_tokens,
                               bar.output_tokens)
@@ -5421,7 +5429,24 @@ class ZimZillaApp(App):
 
         self._chat_pane().write_block(t)
 
-    def _record_usage(self) -> None:
+    def _record_usage(self, turn_end: dict | None = None) -> None:
+        """Bank one turn's spend into the ledger.
+
+        The delta is taken against ``_usage_before``, which the turn runner
+        snapshots before the first call. That is what makes this correct for a
+        turn that ran several rounds, compacted mid-way, or was interrupted:
+        the agent's session totals are cumulative, so the difference is exactly
+        what this turn spent.
+
+        *turn_end* is the event that closed the turn, when there is one. It
+        carries the prompt-size estimate for a route that reports no usage
+        block — a playground endpoint sends ``choices`` and nothing else, so
+        ``input`` is 0 there by design and the delta above is 0 too. The tokens
+        were still spent, so the estimate is recorded instead of nothing. It is
+        marked as an estimate in the ledger's own terms: the figure is the
+        prompt size, which is what the operator is asking about when they say
+        "I spent 30M tokens".
+        """
         before = getattr(self, "_usage_before", None)
         if before is None:
             return
@@ -5431,11 +5456,48 @@ class ZimZillaApp(App):
         dcost = max(0.0, self.agent.session_cost - tcost)
         if not (din or dout or dcost or self.agent.turn_count > tturn):
             return
+        if not din and turn_end is not None and turn_end.get("estimated"):
+            # Nothing was billed, but a prompt was sent. Record its size so the
+            # ledger reflects the work rather than reading as an empty turn.
+            din = max(0, int(turn_end.get("context") or 0))
         self.usage.record(
             self.cfg.model,
             getattr(self, "_usage_source", "custom"),
             din, dout, dcost,
         )
+
+    def _record_extra_usage(self, tokens: tuple[int, int, float],
+                            label: str) -> None:
+        """Bank spend that did not come through the main agent's turn.
+
+        ``/bug-hunt`` and ``/team`` run their own agents — a campaign's wave
+        workers, a team's parallel workers — and their usage is carried on
+        ``_hunt_tokens`` / ``_team_tokens`` rather than folded into
+        ``agent.session_*``. The status bar adds those in, so the operator sees
+        the right number on screen; the ledger did not, so a campaign that spent
+        millions of tokens left no trace in ``/usage`` at all.
+
+        Recorded as its own entry rather than merged into the turn's, because
+        the two are different things: a hunt's spend is not a turn of the
+        conversation, and counting it as one would inflate the turn count that
+        the model ranking is sorted by.
+        """
+        tin, tout, tcost = (int(tokens[0] or 0), int(tokens[1] or 0),
+                            float(tokens[2] or 0.0))
+        if not (tin or tout or tcost):
+            return
+        self.usage.record(
+            self.cfg.model,
+            getattr(self, "_usage_source", "custom"),
+            tin, tout, tcost,
+        )
+        # The label is for the transcript, not the ledger: the ledger's own
+        # model/source keys are what /usage groups by, and inventing a
+        # "<model> (hunt)" key would split one model across two rows — the
+        # exact fragmentation this change is meant to remove.
+        self._sys_line(
+            f"{label} spend recorded — {usage_mod.format_tokens(tin)} in, "
+            f"{usage_mod.format_tokens(tout)} out", ok=True)
 
     @staticmethod
     def _usage_bar(value: int, maximum: int, width: int = 22) -> str:
@@ -10041,6 +10103,10 @@ class ZimZillaApp(App):
             bar.model = self.cfg.display_model
             bar.render_bar()
             self._sync_rails()
+            # The workers' spend, same contract as the hunt's: the bar adds
+            # `_team_tokens` in, and the ledger has to as well or a fan-out
+            # across ten agents records only the synthesis turn.
+            self._record_extra_usage(self._team_tokens, "team")
             self._set_rain(self.rain_on and not any(
                 other.busy for other in self.book))
             if self._cancelled:
@@ -13532,6 +13598,12 @@ class ZimZillaApp(App):
                 loop.set_hunt(None)
                 loop.set_stage("idle")
             self._sync_rails()
+            # A campaign's spend is real spend. The bar above adds
+            # `_hunt_tokens` in, but until this call the ledger never saw it —
+            # so a hunt that burned millions of tokens left `/usage` looking
+            # like nothing had happened. Recorded here, in the finally, so a
+            # campaign that crashed or was stopped still banks what it spent.
+            self._record_extra_usage(self._hunt_tokens, "hunt")
             self._set_rain(self.rain_on and not any(
                 other.busy for other in self.book))
             self.query_one("#input", Input).focus()

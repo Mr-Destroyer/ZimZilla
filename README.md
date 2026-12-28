@@ -3012,21 +3012,51 @@ silently dropped.
 ```text
 USAGE LEDGER
 
-ALL TIME   128 turns  ·  4.2M in  ·  830k out  ·  $0.1840
+ALL TIME   340 turns  ·  368.55M in  ·  3.45M out  ·  $10.1056
 SESSION    12 turns   ·  410k in  ·  80k out   ·  $0.0200
-FAVOURITE MODEL  gpt-4o:free  (42% of turns)
-MOST USED SOURCE crowllm  (61% of turns)
+FAVOURITE MODEL  nemotron-3.5-super-vl-120b-a12b  (44% of turns)
+MOST USED SOURCE nvidia  (48% of turns)
 
 MODELS
-gpt-4o:free      ██████████████████  54   1.2M
-deepseek...      ████████            21   800k
+nemotron-3.5-super-vl-120b-a12b  ██████████████████████  151  232.11M
+deepseek-v4.1-flash              ███████████···········   77   41.71M
+deepseek-v4.1-flash-1214         █████·················   32   39.12M
 
-LAST 14 DAYS  ▁▂▃▅▇█▆▅▃▂▁▂▄█
+LAST 14 DAYS  ▁▁▁▁▁▁▁▁▁▁▁▃█▃
 ```
 
 It is written per completed turn to `~/.zimzilla/usage.json` (mode 600) and
 charts model/source by turns, plus input/output tokens and cost. `/usage reset`
 clears the ledger.
+
+### What gets recorded
+
+Every kind of spend, not just a plain turn:
+
+| Spend | How it reaches the ledger |
+|:--|:--|
+| a turn | the delta in the agent's session totals across the turn |
+| a `/bug-hunt` campaign | the wave workers' usage, banked when the campaign ends |
+| a `/team` fan-out | the parallel workers' usage, banked when the team ends |
+| a route with no usage block | the prompt size, as an estimate — nothing was billed, but the tokens were still sent |
+
+A turn that was interrupted or that errored still records what it spent: the
+banking runs in the turn's `finally`, not on the happy path.
+
+### One model, one row
+
+The same model arrives under a different string depending on the route —
+`deepseek-ai/DeepSeek-V4.1-Flash-1017` from a direct upstream,
+`deepseek-v4.1-flash-1214` from a gateway alias, `nous/deepseek-v4.1-flash-1214-free`
+from a free tier. Recorded verbatim that is three rows for one model, and "how
+much have I spent on this model" has no single answer.
+
+So the ledger keys on the canonical name: the leaf, lowercased, with the vendor
+prefix and the free/preview marker stripped. The snapshot number (`-1017`,
+`-1214`) and a real variant (`-uncensored`) are **kept** — those are different
+weights, and merging them would be a lie in the other direction. A ledger
+written before this rule is merged on load, so the history is corrected too
+rather than only the future.
 
 ---
 
