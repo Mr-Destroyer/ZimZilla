@@ -61,6 +61,7 @@ from .. import memory as memory_mod
 from .. import moonmath as mm_mod
 from .. import nousai as ns_mod
 from .. import prismrouter as pt_mod
+from .. import agentrouter as ar_mod
 from .. import numes as nm_mod
 from .. import nvidia as nv_mod
 from .. import opencode as oc_mod
@@ -3965,6 +3966,9 @@ class ZimZillaApp(App):
         "sybil-api-setup", "sybil-models", "zim-sybil",
         "nousai-api-setup", "nousai-models", "zim-nousai",
         "prismrouter-api-setup", "prismrouter-models", "zim-prismrouter",
+        # AgentRouter's three, on the same terms: a mode-600 write, a catalog
+        # read, and a client rebuild. None of them starts a turn.
+        "agentrouter-api-setup", "agentrouter-models", "zim-agentrouter",
         "aihubmix-api-setup", "aihubmix-models", "zim-aihubmix",
         "beatapi-api-setup", "beatapi-models", "zim-beatapi",
         "coarena-api-setup", "coarena-models", "zim-coarena",
@@ -4160,6 +4164,14 @@ class ZimZillaApp(App):
             "prismrouter-api-setup": lambda a: self._cmd_gateway_key(
                 "prismrouter", a),
             "prismrouter-models": lambda a: self._cmd_models(["prismrouter"]),
+            # AgentRouter is direct-only and key-owned, like PrismRouter one
+            # line up: `/zim-agentrouter` goes through `_cmd_zim_source`, and
+            # this is what lets `/agentrouter-api-setup` share the key-handling
+            # code — the same read/write against a mode-600 profile.
+            "zim-agentrouter": lambda a: self._cmd_zim_source("agentrouter", a),
+            "agentrouter-api-setup": lambda a: self._cmd_gateway_key(
+                "agentrouter", a),
+            "agentrouter-models": lambda a: self._cmd_models(["agentrouter"]),
             "zim-aihubmix": lambda a: self._cmd_zim_gateway("aihubmix"),
             "aihubmix-api-setup": lambda a: self._cmd_gateway_key("aihubmix", a),
             "aihubmix-models": lambda a: self._cmd_models(["aihubmix"]),
@@ -4483,6 +4495,13 @@ class ZimZillaApp(App):
         # whole list is what /model offers.
         pt_catalog = (pt_mod.cached_models()
                       if active == "prismrouter" else None)
+        # AgentRouter's is fetched too, and is the one catalog here that
+        # publishes a real ratio per model which the module works out in
+        # dollars — so it is what makes /model price a model at the gateway's
+        # own rate instead of this harness's estimate, which has never heard of
+        # these ids.
+        ar_catalog = (ar_mod.cached_models()
+                      if active == "agentrouter" else None)
         # AIHubMix's is fetched too. Read once here for the same reason as the
         # others: the fetch is the slow part and this is a render.
         ah_catalog = (ah_mod.cached_models()
@@ -4546,7 +4565,7 @@ class ZimZillaApp(App):
                           "unorouter": "UnoRouter", "aihubmix": "AIHubMix",
                           "beatapi": "BeatAPI", "antseed": "AntSeed",
                           "respan": "Respan", "moonmath": "Zro (MoonMath.ai)",
-                          "coarena": "Coarena"}
+                          "coarena": "Coarena", "agentrouter": "AgentRouter"}
                 label = src.label if src else hosted.get(active, active)
                 t.append("  source: ", style=p.dim)
                 t.append(label, style=p.dim)
@@ -4562,7 +4581,7 @@ class ZimZillaApp(App):
                 or bp_catalog or ic_catalog or inf_catalog or nv_catalog
                 or mm_catalog or co_catalog or ix_catalog or ib_catalog
                 or dc_catalog or dp_catalog or sb_catalog or ns_catalog
-                or pt_catalog)
+                or pt_catalog or ar_catalog)
             for m in order:
                 mark = "◉" if m == self.cfg.model else "○"
                 style = f"bold {p.accent}" if m == self.cfg.model else p.primary
@@ -4597,7 +4616,7 @@ class ZimZillaApp(App):
                     cl_catalog=cl_catalog, kn_catalog=kn_catalog,
                     dc_catalog=dc_catalog, dp_catalog=dp_catalog,
                     sb_catalog=sb_catalog, ns_catalog=ns_catalog,
-                    pr_catalog=pt_catalog)
+                    pr_catalog=pt_catalog, ar_catalog=ar_catalog)
                 t.append(note + "\n", style=p.dim)
             t.append("\n  usage: /model <name>\n", style=p.dim)
             # Say how current the list is, not merely that one exists. A cache
@@ -4755,6 +4774,15 @@ class ZimZillaApp(App):
                     " — /prismrouter-models lists the whole catalog; every "
                     "model is free\n",
                     style=p.dim)
+            elif active == "agentrouter":
+                t.append(
+                    f"  catalog {_catalog_clause(ar_mod.catalog_age(), ar_mod.CACHE_TTL)}"
+                    " — /agentrouter-models shows the whole\npriced catalog and "
+                    "the account's balance. There is no free tier: calls are\n"
+                    "  paid from a credit balance. Claude and GPT are rationed "
+                    "by the day\n  (02:00 and 11:00 UTC) and answer 402 once "
+                    "the batch is gone\n",
+                    style=p.dim)
             self._chat_pane().write_block(t)
             return
         name = args[0]
@@ -4798,7 +4826,7 @@ class ZimZillaApp(App):
                       "respan", "moonmath", "coarena", "iteracompute",
                       "infronai", "nvidia", "inferx", "inferbase", "deepai",
                       "dashpacket", "sybil", "nousai",
-                      "prismrouter") and (
+                      "prismrouter", "agentrouter") and (
                 models is None or check_name not in models):
             fetched = None
             if active == "tokenharbour":
@@ -4916,6 +4944,19 @@ class ZimZillaApp(App):
                     fetched = list(got) if got else None
                 else:
                     fetched = list(pt_catalog)
+            elif active == "agentrouter":
+                # Keyless: /api/pricing answers 200 with no credential at all,
+                # so this works before /agentrouter-api-setup has run. Fetched
+                # rather than read from the cache when the cache is cold or
+                # expired, so a live model is not refused against a stale list.
+                # The key is sent when there is one so the listing matches this
+                # account's group — the public catalog is group-filtered.
+                if ar_catalog is None:
+                    creds = ar_mod.load_credentials()
+                    got, _ = ar_mod.fetch_models(creds[0] if creds else "")
+                    fetched = [m for m in (got or []) if m.chat] or None
+                else:
+                    fetched = list(ar_catalog)
             elif active == "aihubmix":
                 # Keyless like OpenRouter's and UnoRouter's: /api/v1/models
                 # answers with no credential. Fetched rather than read from the
@@ -5042,6 +5083,8 @@ class ZimZillaApp(App):
                     ns_catalog = fetched
                 elif active == "prismrouter":
                     pt_catalog = fetched
+                elif active == "agentrouter":
+                    ar_catalog = fetched
                 elif active == "aihubmix":
                     ah_catalog = fetched
                 elif active == "beatapi":
@@ -5130,7 +5173,7 @@ class ZimZillaApp(App):
                     nm_catalog=None, cl_catalog=None, kn_catalog=None,
                     dc_catalog=None, dp_catalog=None,
                     sb_catalog=None, ns_catalog=None,
-                    pr_catalog=None) -> str:
+                    pr_catalog=None, ar_catalog=None) -> str:
         """The price/context note beside a model in /model.
 
         TokenHarbour's catalog is authoritative for its own models — it is the
@@ -5178,6 +5221,15 @@ class ZimZillaApp(App):
             live = nm_mod.price_for(name, nm_catalog)
         if live is None:
             live = rp_mod.price_for(name, resp_catalog)
+        if live is None:
+            # AgentRouter publishes a real ratio per model, which the module
+            # works out in dollars per million tokens — so this is an exact
+            # rate rather than an estimate, and it is checked before the
+            # estimate table below, which would bill every one of these ids at
+            # DEFAULT_PRICE ($1/$3). Measured: deepseek-v4.1-flash is $8/$32
+            # and gpt-6.3-astra is $2/$2, so the estimate is wrong in both
+            # directions at once.
+            live = ar_mod.price_for(name, ar_catalog)
         if live is None:
             # unrestricted.sh publishes real dollars per million tokens, so this
             # is an exact rate rather than an estimate — and it is checked
@@ -6385,6 +6437,8 @@ class ZimZillaApp(App):
                 ("nousai", ns_mod, "Nousai", "/nousai-api-setup"),
                 ("prismrouter", pt_mod, "PrismRouter",
                  "/prismrouter-api-setup"),
+                ("agentrouter", ar_mod, "AgentRouter",
+                 "/agentrouter-api-setup"),
                 ("aihubmix", ah_mod, "AIHubMix", "/aihubmix-api-setup"),
                 ("beatapi", bp_mod, "BeatAPI", "/beatapi-api-setup"),
                 ("iteracompute", ic_mod, "IteraCompute",
@@ -6415,7 +6469,7 @@ class ZimZillaApp(App):
                              style=p.primary)
                 elif _kind in ("nvidia", "inferx", "inferbase",
                                "gemini", "dashpacket", "sybil",
-                               "nousai", "prismrouter"):
+                               "nousai", "prismrouter", "agentrouter"):
                     # Neither hosted-by-us nor proxied: the upstream is reached
                     # directly, so the row says so the way Token Juice's does.
                     # There is no port, and "proxy down" would be a lie.
@@ -6471,6 +6525,7 @@ class ZimZillaApp(App):
                      "                 /zim-dashpacket,\n"
                      "                 /zim-sybil,  /zim-nousai,\n"
                      "                 /zim-prismrouter,\n"
+                     "                 /zim-agentrouter,\n"
                      "                 or  /zim-antseed\n",
                      style=p.dim)
             # Any route that is present but parked is named once here, so the
@@ -6567,6 +6622,16 @@ class ZimZillaApp(App):
                     "PrismRouter is not set up on this machine — set your key "
                     "with /prismrouter-api-setup <sk-ant- key>",
                     warn=True)
+                return
+            if key == "agentrouter":
+                # Same shape again: the relay routes are client-gated and
+                # key-gated, so there is nothing to send with until
+                # /agentrouter-api-setup writes a profile. The catalog is
+                # public, so /agentrouter-models works before the key exists.
+                self._sys_line(
+                    "AgentRouter is not set up on this machine — set your key "
+                    "with /agentrouter-api-setup <sk- key> (from "
+                    "agentrouter.org/console/token)", warn=True)
                 return
             self._sys_line(
                 f"source '{key}' is not available — profile, config or service missing",
@@ -6740,6 +6805,13 @@ class ZimZillaApp(App):
         self.cfg.protocol = "openai"
         self.cfg.auth_token = token
         self.cfg.api_key = ""          # empty, so the auth_token stays authoritative
+        # The route's own required headers, and *only* those: a header left
+        # over from the previous source would be sent to this one. AgentRouter
+        # is the reason this line exists — it refuses an unrecognised client
+        # before it looks at the credential, so a switch that dropped the
+        # User-Agent would land the session on a route whose every turn is a
+        # 401 that reads like a bad key.
+        self.cfg.extra_headers = dict(route.headers)
         self.cfg.model = chosen
         self.agent._client = None
         if replaced:
@@ -6750,7 +6822,14 @@ class ZimZillaApp(App):
             # A rejected key is not a reason to switch: the current route still
             # works, and moving the session onto one that answers 401 would
             # turn a failed check into a failed turn.
-            if "HTTP 401" in detail:
+            #
+            # Two spellings, because the modules do not agree on one: the
+            # chat-probe verifiers (NVIDIA, Inferbase) report ``HTTP 401 — …``
+            # while the read-only-GET verifiers (AgentRouter, Coarena,
+            # Dashpacket) report ``key rejected (401/403) — …``. Matching only
+            # the first let a rejected AgentRouter key through the guard and
+            # switched the session onto a route whose every turn would 401.
+            if "HTTP 401" in detail or "key rejected" in detail:
                 self._sys_line(
                     f"{src.label} rejected the key (401) — staying on the "
                     f"current route. Replace it with {self._replace_key_hint(src)}.",
@@ -6782,6 +6861,8 @@ class ZimZillaApp(App):
             return "/dashpacket-api-setup <hai_tf- key>"
         if src.key == "sybil":
             return "/sybil-api-setup <key>"
+        if src.key == "agentrouter":
+            return "/agentrouter-api-setup <sk- key>"
         return f"/{src.key}-api-setup <key>"
 
     def _cmd_zim_deepseek(self, args) -> None:
@@ -7098,6 +7179,18 @@ class ZimZillaApp(App):
                 ok = True
                 detail = f"{len(models)} models"
                 ids = [m.id for m in models]
+        elif src.key == "agentrouter":
+            # The catalog is public, so it proves nothing about the key — and
+            # the relay Models route is client-gated, so probing it with the
+            # harness's own User-Agent would answer 401 and call a good key
+            # bad. The billing route is key-gated and NOT client-gated, so
+            # verify_key is the probe: one read-only GET that proves the
+            # credential and returns the balance in the same round-trip. The
+            # catalog is read through the module so the switch warms the same
+            # cache /model and /agentrouter-models read.
+            ok, detail = ar_mod.verify_key(token or "")
+            models, _ = ar_mod.fetch_models(token or "")
+            ids = [m.id for m in (models or []) if m.chat]
         else:
             ok, detail = oa_mod.probe(route.base_url, token)
             ids = list(oa_mod.cached_ids(route.base_url))
@@ -7113,7 +7206,8 @@ class ZimZillaApp(App):
                "nvidia": nv_mod, "wandb": wb_mod, "inferx": ix_mod,
                "inferbase": ib_mod, "gemini": gm_mod,
                "dashpacket": dp_mod, "sybil": sb_mod,
-               "nousai": ns_mod, "prismrouter": pt_mod}.get(src.key)
+               "nousai": ns_mod, "prismrouter": pt_mod,
+               "agentrouter": ar_mod}.get(src.key)
         if mod is not None:
             try:
                 fresh = mod.default_free_model()
@@ -7466,6 +7560,25 @@ class ZimZillaApp(App):
             self._sys_line(f"PrismRouter key check failed: {detail}", warn=True)
 
     @session_work(exclusive=True, thread=True)
+    def _verify_agentrouter_key(self, token: str) -> None:
+        """Prove a just-stored AgentRouter key with one read-only request.
+
+        Blocking, so it runs on the worker thread. The probe is the billing
+        route: the pricing catalog is public and would call any key healthy,
+        and the relay Models route is client-gated as well as key-gated. The
+        billing reply also carries the balance, which is the number that
+        decides whether the next turn can be paid for.
+        """
+        ok, detail = ar_mod.verify_key(token)
+        self.call_from_thread(self._report_agentrouter_key, ok, detail)
+
+    def _report_agentrouter_key(self, ok: bool, detail: str) -> None:
+        if ok:
+            self._sys_line(f"AgentRouter key check: {detail}", ok=True)
+        else:
+            self._sys_line(f"AgentRouter key check failed: {detail}", warn=True)
+
+    @session_work(exclusive=True, thread=True)
     def _verify_coarena_key(self, token: str) -> None:
         """Prove a just-stored Coarena key with one read-only request. Blocking.
 
@@ -7655,6 +7768,12 @@ class ZimZillaApp(App):
         # read/write against a mode-600 profile.
         if kind == "prismrouter":
             return pt_mod, "PrismRouter"
+        # Direct-only and key-owned, like PrismRouter one line up:
+        # `/zim-agentrouter` goes through `_cmd_zim_source`, and this is what
+        # lets `/agentrouter-api-setup` share the key-handling code — the same
+        # read/write against a mode-600 profile.
+        if kind == "agentrouter":
+            return ar_mod, "AgentRouter"
         if kind == "wandb":
             return wb_mod, "wandb.ai inference"
         # Direct-only and key-owned, like wandb one line up: `/zim-inferx` goes
@@ -7999,6 +8118,30 @@ class ZimZillaApp(App):
                     "the catalog is key-gated — /prismrouter-models needs the "
                     "key before it can list anything.\n", style=p.dim,
                 )
+            if kind == "agentrouter":
+                t.append("  get a key at  ", style=p.dim)
+                t.append("https://agentrouter.org/console/token\n",
+                         style=p.primary)
+                t.append("  keys start    ", style=p.dim)
+                t.append("sk-  · no free tier — calls are paid from a credit\n"
+                         "                balance (a daily $25 check-in, $50 "
+                         "per invite)\n", style=p.dim)
+                t.append("  note:        ", style=p.dim)
+                t.append(
+                    "the pricing catalog is public, so /agentrouter-models "
+                    "works before a\n               key exists — but it is "
+                    "filtered by the caller's group, and the\n               "
+                    "group decides what can actually be called. The key is "
+                    "sent when\n               there is one, so the list is "
+                    "what this account can reach.\n", style=p.dim)
+                t.append("  note:        ", style=p.dim)
+                t.append(
+                    "this gateway gates on client identity as well as the key "
+                    "— it\n               refuses an unrecognised User-Agent "
+                    "with a 401 that reads like a\n               bad "
+                    "credential. /zim-agentrouter sets the accepted one; a "
+                    "bare\n               curl or a custom client will always "
+                    "get that 401.\n", style=p.dim)
             t.append(f"  stored in     {mod.PROFILE}\n", style=p.dim)
             self._chat_pane().write_block(t)
             return
@@ -8044,6 +8187,12 @@ class ZimZillaApp(App):
             # Key-gated Models route on the same terms — the probe proves the
             # stored key and warms the catalogue in one read-only GET.
             self._verify_prismrouter_key(key)
+        if kind == "agentrouter":
+            # The pricing catalog is public, so it proves nothing about the key.
+            # The billing route is key-gated and NOT client-gated, so one
+            # read-only GET proves the credential and returns the balance in
+            # the same round-trip. Off the UI thread: it is a network call.
+            self._verify_agentrouter_key(key)
         if kind == "inferbase" and ib_mod.is_inferbase(self.cfg.base_url):
             # The route is direct and the client already holds the *old* token,
             # which it read from the profile at switch time. Without this the
@@ -8137,6 +8286,18 @@ class ZimZillaApp(App):
             self.agent._client = None
             self._sys_line("applied to this session — no restart", ok=True)
             return
+        if kind == "agentrouter" and ar_mod.is_agentrouter(self.cfg.base_url):
+            # The route is direct and the client already holds the *old* token,
+            # which it read from the profile at switch time. Without this the
+            # new key is on disk and nowhere else until the next launch.
+            # Re-applied through apply_to rather than by assigning the token,
+            # because that is also what puts the required User-Agent back on
+            # ``cfg.extra_headers`` — a bare token assignment would leave the
+            # session on a route that refuses its client.
+            if ar_mod.apply_to(self.cfg) is not None:
+                self.agent._client = None
+                self._sys_line("applied to this session — no restart", ok=True)
+                return
         if kind == "coarena" and co_mod.is_coarena(self.cfg.base_url):
             # Same failure, one gateway over: a hosted gateway's key is read
             # into ``cfg`` when the switch happens, so writing it to the profile
@@ -8665,7 +8826,8 @@ class ZimZillaApp(App):
                  "beatapi", "coarena",
                  "moonmath", "iteracompute", "infronai", "nvidia", "wandb",
                  "inferx", "inferbase", "gemini", "deepai",
-                 "dashpacket", "sybil", "nousai", "prismrouter"}
+                 "dashpacket", "sybil", "nousai", "prismrouter",
+                 "agentrouter"}
         if key not in known:
             self._sys_line(
                 f"unknown upstream: {key} — try one of "
@@ -8852,6 +9014,14 @@ class ZimZillaApp(App):
                 return None, ("no key — set one with /prismrouter-api-setup "
                               "<key>")
             return pt_mod.usable_free_models(creds[0])
+        if kind == "agentrouter":
+            # Keyless: /api/pricing answers 200 with no credential at all, so
+            # the catalog and its prices work before /agentrouter-api-setup has
+            # run. The key is sent when there is one so the listing matches the
+            # account's own group — the public catalog is filtered by group, so
+            # an anonymous read sees the `default` group only.
+            creds = ar_mod.load_credentials()
+            return ar_mod.usable_free_models(creds[0] if creds else "")
         if kind == "deepai":
             # Key-gated, not public: the catalog answers 401 without a
             # credential, so the key is read from ZimZilla's own profile when
@@ -8886,6 +9056,7 @@ class ZimZillaApp(App):
                  "sybil": "SYBIL",
                  "nousai": "NOUSAI",
                  "prismrouter": "PRISMROUTER",
+                 "agentrouter": "AGENTROUTER",
                  "aihubmix": "AIHUBMIX", "beatapi": "BEATAPI",
                  "iteracompute": "ITERACOMPUTE",
                  "infronai": "INFRONAI",
@@ -8903,8 +9074,13 @@ class ZimZillaApp(App):
         # is not true of every source here. Packet.ai's Token Factory publishes
         # no price at all — it is free at launch, then billed per token — so
         # calling its catalogue a free list would be a promise this harness
-        # cannot keep. Every other source's list really is filtered to free ids.
-        heading = ("MODELS" if kind == "dashpacket" else "FREE MODELS")
+        # cannot keep. AgentRouter is the same case for a different reason: it
+        # funds calls from a credit balance rather than giving models away, so
+        # its list is the whole priced catalogue and calling it free would be
+        # wrong on every row. Every other source's list really is filtered to
+        # free ids.
+        heading = ("MODELS" if kind in ("dashpacket", "agentrouter")
+                   else "FREE MODELS")
         t.append(f"  {label} — {heading}\n\n", style=f"bold {p.accent}")
         if not models:
             t.append(
@@ -8974,6 +9150,15 @@ class ZimZillaApp(App):
                     "listed — image,\n  speech, OCR and embedding models are "
                     "filtered out; tool support is\n  NOT a filter here, "
                     "because AIHubMix under-reports it)\n", style=p.dim)
+            if kind == "agentrouter":
+                t.append(
+                    "  (the catalog is public and live, and it is filtered by "
+                    "the caller's\n  group — anonymous sees the `default` group "
+                    "only. An empty list means\n  the pricing route answered "
+                    "with no chat-capable entry, not that the\n  source is "
+                    "broken. There is no free tier: calls are paid from the\n"
+                    "  account's credit balance, which /agentrouter-models "
+                    "prints beside the\n  list)\n", style=p.dim)
             if kind == "beatapi":
                 t.append(
                     "  (the catalog is live and the free tier is a limited-time\n"
@@ -9125,6 +9310,25 @@ class ZimZillaApp(App):
                 "  every model in the catalog is free on this route · all "
                 "entries are\n  listed, including image, audio and router "
                 "aliases\n", style=p.dim)
+        if kind == "agentrouter":
+            t.append(
+                "  the whole priced catalog is listed — there is no free tier "
+                "here, the\n  account is funded by a credit balance (a daily "
+                "$25 check-in, $50 per\n  invite). Prices are the gateway's "
+                "own, worked out from its ratio table\n  rather than this "
+                "harness's estimate\n", style=p.dim)
+            t.append(
+                "  the catalog is filtered by the caller's group: anonymous "
+                "sees the\n  `default` group only, so a short list is the "
+                "group filter and not a\n  broken fetch. The key is sent when "
+                "there is one so the listing matches\n  this account\n",
+                style=p.dim)
+            t.append(
+                "  Claude and GPT are rationed by the day — released at 02:00 "
+                "and 11:00\n  UTC, then 402 \"Budget pool quota has been "
+                "exhausted\" until the next\n  batch. DeepSeek and GLM stay "
+                "available, which is why /zim-agentrouter\n  lands on a "
+                "DeepSeek id\n", style=p.dim)
         if kind == "kenari":
             t.append(
                 "  free = pricing.free true AND openai-chat · 23 of 110 models "

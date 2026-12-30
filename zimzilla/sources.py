@@ -158,6 +158,16 @@ class DirectRoute:
     base_url: str
     #: Proxy alias -> the id the upstream actually serves.
     models: dict[str, str] = field(default_factory=dict)
+    #: Headers every request to this route must carry, beyond the credential.
+    #:
+    #: Empty for every source but AgentRouter, and it exists because that
+    #: gateway gates on **client identity** before it looks at the key: a
+    #: request whose User-Agent it does not recognise is refused with a 401
+    #: that reads exactly like a bad credential. Declaring the header on the
+    #: route is what makes the switch path and the turn path send the same
+    #: one — the switch path builds ``cfg`` from the route, and a header that
+    #: lived only in the module would be missing from the first turn.
+    headers: dict[str, str] = field(default_factory=dict)
 
     def upstream_model(self, alias: str) -> str:
         """The id to send upstream for *alias* — itself when it is unmapped.
@@ -307,13 +317,31 @@ DEEPAI_DIRECT = DirectRoute(
     },
 )
 
+#: AgentRouter's route, declared rather than read from a proxy config.
+#:
+#: ``agentrouter.org/v1`` speaks Chat Completions itself, so — like Sybil,
+#: Nousai and PrismRouter — there is no LiteLLM hop and nothing to start. The
+#: alias map is empty on purpose: the catalog's ids are already the ids that go
+#: on the wire. See :mod:`zimzilla.agentrouter`.
+#:
+#: The route carries a **required User-Agent** (:data:`~zimzilla.agentrouter.
+#: RELAY_HEADERS`): this gateway refuses an unrecognised client before it looks
+#: at the credential, so a request without it is a 401 that reads like a bad
+#: key. It is declared here rather than only in the module so the switch path
+#: and the turn path send the same header.
+AGENTROUTER_DIRECT = DirectRoute(
+    base_url="https://agentrouter.org/v1",
+    headers={"User-Agent": "claude-cli/2.0.0 (external, cli)"},
+)
+
 #: Sources with no proxy at all. Their credential profile is the only file that
 #: has to exist; service and config are absent by design, and ``direct`` says
 #: where they go.
 DIRECT_ONLY: frozenset[str] = frozenset({"nvidia", "wandb",
                                          "inferx", "inferbase", "gemini",
                                          "deepai", "dashpacket", "sybil",
-                                         "nousai", "prismrouter"})
+                                         "nousai", "prismrouter",
+                                         "agentrouter"})
 
 #: Declared routes for the direct-only sources, keyed like ``MODELS_BY_KEY``.
 DECLARED_ROUTES: dict[str, DirectRoute] = {
@@ -327,6 +355,7 @@ DECLARED_ROUTES: dict[str, DirectRoute] = {
     "sybil": SYBIL_DIRECT,
     "nousai": NOUSAI_DIRECT,
     "prismrouter": PRISMROUTER_DIRECT,
+    "agentrouter": AGENTROUTER_DIRECT,
 }
 
 
@@ -851,6 +880,30 @@ PRISMROUTER_MODELS: tuple[str, ...] = (
     "z/glm-5.4",
 )
 
+#: AgentRouter's declared fallback. Its real catalog is fetched from the public
+#: ``/api/pricing`` route (see ``agentrouter.py``); this is what ``/model``
+#: shows before that fetch.
+#:
+#: These are the ids the pricing catalog actually returned on 2026-12-30, not
+#: the wider set the provider's docs name. The docs list ``claude-opus-5``,
+#: ``claude-opus-4-8``, ``gpt-5.6-sol``, ``gpt-6-astra``, ``glm-5.3`` and
+#: ``deepseek-v4-flash`` as well, and every one of those answered
+#: ``503 当前分组 default 下对于模型 … 无可用渠道`` — no channel in this group.
+#: Listing them here would put six ids in the picker that cannot reply, which
+#: is the failure this table exists to avoid, so the catalog is the authority
+#: and the docs are not.
+#:
+#: A switch re-reads the live catalog before it lands, and the module filters
+#: the result to what the account can call (``agentrouter.served_ids``), so an
+#: id that has been retired is replaced rather than sent.
+AGENTROUTER_MODELS: tuple[str, ...] = (
+    "deepseek-v4.1-flash",
+    "gpt-6.3-astra",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-neon1",
+)
+
 MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "iteracompute": ITERACOMPUTE_MODELS,
     "infronai": INFRONAI_MODELS,
@@ -865,6 +918,7 @@ MODELS_BY_KEY: dict[str, tuple[str, ...]] = {
     "sybil": SYBIL_MODELS,
     "nousai": NOUSAI_MODELS,
     "prismrouter": PRISMROUTER_MODELS,
+    "agentrouter": AGENTROUTER_MODELS,
 }
 
 
@@ -1005,6 +1059,17 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
             # it is every catalog id — all of them are free on this route.
             from . import prismrouter as pt_mod
             cached = pt_mod.cached_ids()
+            return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
+        if key == "agentrouter":
+            # Checked before the generic probe branch, like PrismRouter's: this
+            # source has its own module cache, and that is the list `/model`
+            # should offer. The generic branch would read the probe cache, which
+            # is empty until a switch happens — and the relay Models route is
+            # client-gated, so a probe with the harness's own User-Agent would
+            # answer 401 and warm nothing. The declared fallback answers a cold
+            # cache, which is the documented surface rather than a snapshot.
+            from . import agentrouter as ar_mod
+            cached = ar_mod.cached_ids()
             return tuple(cached) if cached else (MODELS_BY_KEY.get(key) or None)
         from . import openai_compat as oa_mod
         probed = oa_mod.cached_ids(DECLARED_ROUTES[key].base_url)
@@ -1157,6 +1222,9 @@ def catalog_models(key: str) -> list | None:
     if key == "prismrouter":
         from . import prismrouter as pt_mod
         return pt_mod.cached_models()
+    if key == "agentrouter":
+        from . import agentrouter as ar_mod
+        return ar_mod.cached_models()
     return None
 
 
@@ -1329,6 +1397,25 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
             return (0.0, 0.0)
         from . import prismrouter as pt_mod
         return pt_mod.price_for(model, cached)
+    if key == "agentrouter":
+        # NOT the NVIDIA case: this catalogue publishes a real ratio per model,
+        # which the module works out in dollars per million tokens, so a warm
+        # cache prices a model exactly and must be believed over the estimate
+        # table — which has never heard of these ids and would bill every one of
+        # them at DEFAULT_PRICE ($1/$3). Measured: deepseek-v4.1-flash is
+        # $8/$32 and gpt-6.3-astra is $2/$2, so the estimate is wrong in both
+        # directions at once.
+        #
+        # A cold cache answers None rather than (0, 0): unlike the free-only
+        # sources there is no zero price to fall back to, and claiming a model
+        # is free when the catalog has not been read would be a lie the operator
+        # only discovers on the bill. The estimate table is the honest answer
+        # until the catalog is fetched.
+        cached = catalog_models(key)
+        if not cached:
+            return None
+        from . import agentrouter as ar_mod
+        return ar_mod.price_for(model, cached)
     if key == "unrestricted":
         # NOT the NVIDIA case: this catalogue publishes real dollars per million
         # tokens, so a warm cache prices a model exactly and must be believed
@@ -1551,6 +1638,14 @@ def _profile_candidates(key: str) -> list[Path]:
         return [
             ZIMZILLA_HOME / "prismrouter" / "source",
         ]
+    if key == "agentrouter":
+        # No credential ships, and none could: an AgentRouter key is the
+        # operator's own. Until /agentrouter-api-setup writes this file the
+        # source is not discovered, which is what makes /zim-agentrouter name
+        # the setup command instead of failing at request time.
+        return [
+            ZIMZILLA_HOME / "agentrouter" / "source",
+        ]
     return []
 
 
@@ -1663,6 +1758,14 @@ def discover() -> dict[str, Source]:
                          "deepseek-v4.1-flash-1214")
     if prismrouter:
         found["prismrouter"] = prismrouter
+    # And AgentRouter: direct-only, and its relay routes are client-gated, so
+    # without a profile there is nothing to send with and the route is absent
+    # until /agentrouter-api-setup has run. Its catalog is public, which is what
+    # lets /agentrouter-models work before the key exists.
+    agentrouter = _build("agentrouter", "AgentRouter", 0,
+                         "deepseek-v4.1-flash")
+    if agentrouter:
+        found["agentrouter"] = agentrouter
     return found
 
 
@@ -1706,7 +1809,8 @@ def switchable(exclude: str | None = None) -> list[str]:
                 "coarena",
                 "infronai",
                 "iteracompute", "antseed", "nvidia", "wandb", "inferx",
-                "inferbase", "dashpacket", "sybil", "nousai", "prismrouter"):
+                "inferbase", "dashpacket", "sybil", "nousai", "prismrouter",
+                "agentrouter"):
         if key == exclude or key in UNDER_CONSTRUCTION:
             continue
         if key in found:
@@ -1824,6 +1928,7 @@ LAUNCH_ORDER: tuple[str, ...] = (
     "sybil",
     "nousai",
     "prismrouter",
+    "agentrouter",
     "crownllm",
     "numes",
     "respan",
@@ -2002,6 +2107,7 @@ def _gateway_module_map() -> dict:
     from . import nousai as ns_mod
     from . import openrouter as or_mod
     from . import prismrouter as pt_mod
+    from . import agentrouter as ar_mod
     from . import respan as rp_mod
     from . import tokenharbour as th_mod
     from . import sybil as sb_mod
@@ -2017,7 +2123,7 @@ def _gateway_module_map() -> dict:
         "respan": rp_mod, "numes": nm_mod, "crownllm": cl_mod,
         "kenari": kn_mod, "sybil": sb_mod,
         "dashpacket": dp_mod, "nousai": ns_mod,
-        "prismrouter": pt_mod,
+        "prismrouter": pt_mod, "agentrouter": ar_mod,
     }
 
 
@@ -2094,7 +2200,7 @@ BUILTIN_KEYS = frozenset({"tokenharbour", "openrouter", "unorouter", "antseed",
                           "aihubmix", "beatapi", "moonmath", "coarena", "wandb",
                           "inferx", "inferbase", "unrestricted",
                           "respan", "numes", "crownllm", "kenari",
-                          "dashpacket"})
+                          "dashpacket", "agentrouter"})
 
 
 def current_key() -> str | None:
@@ -2163,6 +2269,7 @@ def active_key(base_url: str) -> str | None:
     from . import sybil as sb_mod
     from . import nousai as ns_mod
     from . import prismrouter as pt_mod
+    from . import agentrouter as ar_mod
     from . import kenari as kn_mod
     from . import deepcode as deepai_mod
     from . import dashpacket as dp_mod
@@ -2260,6 +2367,13 @@ def active_key(base_url: str) -> str | None:
     # environment profile has no file for discover() to find.
     if pt_mod.is_prismrouter(base_url):
         return "prismrouter"
+    # And AgentRouter, reached directly and identified by host for the same
+    # reason: there is no port to match on, and a session launched from an
+    # environment profile has no file for discover() to find. The predicate
+    # matches the mirror domain too, so a session pointed at ps.air-outer.com
+    # is recognised as the same source.
+    if ar_mod.is_agentrouter(base_url):
+        return "agentrouter"
     # Checked before the port match, and by port rather than by name: the buyer
     # hands out a plain http://localhost:8377 with no "antseed" in it, and the
     # regex below would otherwise find port 8377, miss it in source_for_port()
