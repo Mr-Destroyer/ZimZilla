@@ -106,7 +106,8 @@ fi
 # import Python, and the two are kept in step by tests/test_launch_source.py.
 if [[ -z "$_current_source" ]]; then
   for _candidate in nvidia deepai kenari gemini wandb inferx inferbase \
-                    dashpacket sybil nousai prismrouter crownllm numes respan \
+                    dashpacket sybil nousai prismrouter agentrouter \
+                    crownllm numes respan \
                     unorouter unrestricted aihubmix beatapi coarena moonmath \
                     openrouter tokenharbour iteracompute infronai; do
     _cand_profile="$ZIMZILLA_HOME/$_candidate/source"
@@ -172,7 +173,7 @@ if [[ "$_skip_profile" != "1" ]]; then
   # at all. That is a session that cannot start, for a reason that is not true.
   case "$_current_source" in
     tokenharbour|openrouter|moonmath|coarena|unorouter|unrestricted|respan|\
-numes|crownllm|kenari|aihubmix|beatapi|dashpacket|sybil|nousai|prismrouter|gemini|deepai|wandb)
+numes|crownllm|kenari|aihubmix|beatapi|dashpacket|sybil|nousai|prismrouter|agentrouter|gemini|deepai|wandb)
       if [[ -r "$ZIMZILLA_HOME/$_current_source/source" ]]; then
         LITELLM_ENV_FILE="${_env_override:-$ZIMZILLA_HOME/$_current_source/source}"
       fi
