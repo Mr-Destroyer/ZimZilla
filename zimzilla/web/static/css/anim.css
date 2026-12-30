@@ -185,6 +185,22 @@
   0% { background: color-mix(in srgb, var(--glow) 22%, transparent); }
   100% { background: transparent; }
 }
+/* The stop button arrives when a turn starts: a small scale-in, so the
+ * control the operator is about to reach for is the one that moved. */
+@keyframes stop-in {
+  from { opacity: 0; transform: scale(0.7); }
+  to { opacity: 1; transform: scale(1); }
+}
+/* The workbench slides in from the right edge it is docked to. */
+@keyframes wb-in {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+/* A journal line arriving in a pane. */
+@keyframes ev-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 
 .flash { animation: flash 0.6s var(--ease-out); }
 

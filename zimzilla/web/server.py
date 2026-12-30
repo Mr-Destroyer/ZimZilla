@@ -15,6 +15,13 @@ both directions and deliberately small:
         {"op": "source_models", "source": "nvidia", "session": 1}
         {"op": "source_models_live", "source": "nvidia"}
         {"op": "source_key", "source": "nvidia", "key": "nvapi-…"}
+        {"op": "pentest",  "session": 1}
+        {"op": "pentest_act", "action": "click", "x": 120, "y": 340}
+        {"op": "pentest_close", "session": 1}
+        {"op": "rce",      "session": 1}
+        {"op": "rce_exec", "command": "id", "session": 1}
+        {"op": "rce_select", "session_id": "rce-1"}
+        {"op": "rce_close", "session_id": "rce-1"}
         {"op": "effort",   "level": "high", "session": 1}
         {"op": "think",    "on": true, "session": 1}
         {"op": "compact",  "session": 1}
@@ -140,6 +147,7 @@ class WebServer:
         app.router.add_get("/ws", self._ws)
         app.router.add_get("/api/state", self._api_state)
         app.router.add_get("/api/stats", self._api_stats)
+        app.router.add_get("/api/shot", self._api_shot)
         app.router.add_get("/healthz", self._healthz)
         app.router.add_static("/static/", STATIC, show_index=False)
         app.on_shutdown.append(self._on_shutdown)
@@ -173,6 +181,34 @@ class WebServer:
             "sessions": len(self.harness.book),
             "uptime": time.time() - self._started,
         })
+
+    async def _api_shot(self, request: web.Request) -> web.StreamResponse:
+        """Serve one pentest-browser screenshot.
+
+        The picture is the pane's input device — the marks are drawn on it, so
+        what the operator sees is what the model sees. It lives on disk under
+        the state dir, and the browser cannot read that path, so the server
+        hands it over.
+
+        The path is *not* taken from the query string: a route that serves any
+        file a caller names is a file-read hole with a token in front of it.
+        The only file this serves is the one the session itself recorded as its
+        newest screenshot, which is why the answer is "the current shot" and
+        not "this path".
+        """
+        if not self._authorised(request):
+            return web.Response(status=403, text="forbidden — token required")
+        session = self.harness.session(request.query.get("session") or None)
+        pb = self.harness._pentest(session)  # noqa: SLF001 - same package
+        path = getattr(pb, "_last_shot", "") if pb is not None else ""
+        if not path:
+            return web.Response(status=404, text="no screenshot yet")
+        try:
+            data = Path(path).read_bytes()
+        except OSError:
+            return web.Response(status=404, text="screenshot is gone")
+        return web.Response(body=data, content_type="image/jpeg",
+                            headers={"Cache-Control": "no-store"})
 
     # ---- the WebSocket ----------------------------------------------------
     async def _ws(self, request: web.Request) -> web.StreamResponse:
@@ -362,6 +398,74 @@ class WebServer:
                           "tail": result.get("tail")}
             await self._send(ws, lock=lock, payload={"type": "command_result",
                                   "command": "/source key", "result": result})
+            return None
+
+        if op == "pentest":
+            self.harness.attach_panes(session)
+            result = self.harness.pentest_snapshot(session)
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/pentest-browser", "result": result})
+            return None
+
+        if op == "pentest_act":
+            # Blocking: a browser round-trip. Off the loop, so a slow page
+            # cannot stall every other session's socket.
+            self.harness.attach_panes(session)
+            result = await asyncio.to_thread(
+                self.harness.pentest_act, session,
+                str(data.get("action") or ""),
+                url=str(data.get("url") or ""),
+                x=data.get("x"), y=data.get("y"), mark=data.get("mark"),
+                text=str(data.get("text") or ""),
+                key=str(data.get("key") or ""), dy=data.get("dy") or 0)
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/pentest-browser act",
+                                  "result": result})
+            return None
+
+        if op == "pentest_close":
+            result = await asyncio.to_thread(self.harness.pentest_close,
+                                             session)
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/pentest-browser close",
+                                  "result": result})
+            return None
+
+        if op == "rce":
+            self.harness.attach_panes(session)
+            result = self.harness.rce_snapshot(session)
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/rce", "result": result})
+            return None
+
+        if op == "rce_exec":
+            # Blocking: a webshell round-trip or a reverse-shell read.
+            self.harness.attach_panes(session)
+            try:
+                timeout = max(1, min(int(data.get("timeout") or 30), 600))
+            except (TypeError, ValueError):
+                timeout = 30
+            result = await asyncio.to_thread(
+                self.harness.rce_exec, session,
+                str(data.get("command") or ""),
+                str(data.get("session_id") or ""), timeout)
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/rce exec", "result": result})
+            return None
+
+        if op == "rce_select":
+            result = self.harness.rce_select(session,
+                                             str(data.get("session_id") or ""))
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/rce select", "result": result})
+            return None
+
+        if op == "rce_close":
+            result = await asyncio.to_thread(
+                self.harness.rce_close, session,
+                str(data.get("session_id") or ""))
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/rce close", "result": result})
             return None
 
         if op == "effort":

@@ -61,8 +61,10 @@ const el = {};
 
 export function cacheElements() {
   const ids = [
-    'transcript', 'input', 'btn-send', 'btn-cancel', 'btn-clear', 'btn-compact',
+    'transcript', 'input', 'btn-send', 'btn-stop', 'btn-cancel', 'btn-clear',
+    'btn-compact', 'composer',
     'sessions', 'session-list', 'btn-new-session', 'todos', 'activity',
+    'todo-count', 'todo-bar-fill',
     'gauge-fill', 'gauge-pct', 'gauge-used', 'gauge-window',
     'stat-turns', 'stat-in', 'stat-out', 'stat-cost',
     'scope-guard', 'scope-workdir', 'scope-source',
@@ -75,6 +77,7 @@ export function cacheElements() {
     'source-panel', 'source-list', 'source-close', 'source-key',
     'source-key-label', 'source-key-hint', 'source-key-input',
     'source-key-save',
+    'mode-panel', 'mode-list', 'mode-close',
     'perm-modal', 'perm-tool', 'perm-radius',
     'perm-body', 'perm-yes', 'perm-no', 'perm-always',
     'palette', 'palette-input', 'palette-list',
@@ -152,6 +155,19 @@ export function finishToolCard(call) {
     }
   }
   scrollToBottom();
+}
+
+/* A turn that was interrupted leaves its last tool card saying RUNNING for
+ * ever: the result never arrives, because the call was cancelled. A card that
+ * claims to be running on a session that is idle is a lie the operator has to
+ * read past every time they scroll back. */
+export function abandonRunningTools() {
+  for (const node of el.transcript.querySelectorAll('.tool-card.running')) {
+    node.classList.remove('running');
+    node.classList.add('abandoned');
+    const status = node.querySelector('.tool-status');
+    if (status) status.textContent = 'STOPPED';
+  }
 }
 
 function renderDiff(diff) {
@@ -315,17 +331,79 @@ export function renderSessions() {
   }
 }
 
+/* The todo panel. The model owns this list — it sets items when it starts a
+ * complex task and flips them to done as it finishes — so the panel is the
+ * operator's only view of what a long turn is actually doing. A one-line
+ * strike-through list says "some things are done"; a card per item with a
+ * checkbox, the note the model attached and a progress bar says *what* is
+ * done and *what was found*, which is the difference between a progress
+ * indicator and a report.
+ *
+ * The first pending item is the one being worked on, so it is marked: the
+ * model works the list in order, and the operator reading the panel wants to
+ * know where it is, not just how far it got. */
 export function renderTodos() {
   const box = el.todos;
   box.innerHTML = '';
-  if (!state.todos.length) {
+  const items = state.todos || [];
+  const done = items.filter((t) => t.status === 'done').length;
+  const total = items.length;
+
+  const count = el['todo-count'];
+  if (count) {
+    count.innerHTML = total
+      ? `<b>${done}</b>/${total}`
+      : '0/0';
+  }
+  const bar = el['todo-bar-fill'];
+  if (bar) bar.style.width = total ? `${(done / total) * 100}%` : '0%';
+
+  if (!total) {
     box.innerHTML = '<li class="empty">—</li>';
     return;
   }
-  for (const t of state.todos) {
+
+  // The first pending item is the one in flight. `active` is a view fact, not
+  // a status the model sets: the list is worked top to bottom.
+  let activeSeen = false;
+  for (const t of items) {
+    const isDone = t.status === 'done';
+    const isActive = !isDone && !activeSeen;
+    if (isActive) activeSeen = true;
+
     const li = document.createElement('li');
-    if (t.status === 'done') li.classList.add('done');
-    li.innerHTML = `<span class="todo-id">[${esc(t.id || '?')}]</span>${esc(t.todo || '')}`;
+    li.className = 'todo-item'
+      + (isDone ? ' done' : '')
+      + (isActive ? ' active' : '');
+    li.title = t.todo || '';
+
+    const box_ = document.createElement('span');
+    box_.className = 'todo-box';
+    box_.textContent = isDone ? '✓' : '';
+    li.appendChild(box_);
+
+    const body = document.createElement('span');
+    body.className = 'todo-body';
+
+    const text = document.createElement('span');
+    text.className = 'todo-text';
+    text.textContent = t.todo || '';
+    body.appendChild(text);
+
+    if (t.note) {
+      const note = document.createElement('span');
+      note.className = 'todo-note';
+      note.textContent = t.note;
+      body.appendChild(note);
+    }
+    li.appendChild(body);
+
+    if (t.id) {
+      const id = document.createElement('span');
+      id.className = 'todo-id';
+      id.textContent = t.id;
+      li.appendChild(id);
+    }
     box.appendChild(li);
   }
 }
@@ -395,11 +473,19 @@ export function renderSourceChip() {
   chip.classList.toggle('nokey', !hasKey);
 }
 
+/* The stage state, and the two controls that only exist while a turn runs.
+ *
+ * The stop button is the composer's, not the stage head's: it is where the
+ * operator's hand already is, and it is the same gesture as Ctrl+C. The
+ * `cancel` button in the stage head stays — it is the one that is visible
+ * when the composer is scrolled out of view on a short window. */
 export function renderStageState() {
   const busy = state.busy;
   el['stage-state'].textContent = busy ? 'WORKING' : 'IDLE';
   el['pulse-dot'].classList.toggle('busy', busy);
   el['btn-cancel'].hidden = !busy;
+  if (el['btn-stop']) el['btn-stop'].hidden = !busy;
+  if (el.composer) el.composer.classList.toggle('busy', busy);
 }
 
 /* ── the theme ──────────────────────────────────────────────────────────── */
@@ -553,6 +639,48 @@ export function showSourceKey(source) {
     ? `paste the key — ${source.setup}`
     : 'paste the API key';
   el['source-key-input'].focus();
+}
+
+/* ── the mode picker ────────────────────────────────────────────────────── */
+
+/* One button per agent mode. The list is the engine's (`/mode` with no
+ * argument) — which modes exist and what each one does is a fact only the
+ * engine has, and a hardcoded list here would be a list that goes stale the
+ * day a mode is added.
+ *
+ * The loud modes are the ones that change the posture of the whole session:
+ * they are marked in red, because a mode that says "no questions" is a mode
+ * the operator should be able to see they are in from across the room. */
+const LOUD_MODES = ['danger', 'uncensored', 'blackhat', 'zim'];
+
+export function renderModeList(modes, current) {
+  const list = el['mode-list'];
+  list.innerHTML = '';
+  const entries = Object.entries(modes || {});
+  if (!entries.length) {
+    const empty = document.createElement('div');
+    empty.className = 'model-empty';
+    empty.textContent = 'no modes reported';
+    list.appendChild(empty);
+    return;
+  }
+  for (const [name, spec] of entries) {
+    const active = name === current;
+    const loud = LOUD_MODES.includes(name);
+    const btn = document.createElement('button');
+    btn.className = 'mode-row' + (active ? ' active' : '')
+      + (loud ? ' loud' : '');
+    btn.type = 'button';
+    btn.dataset.mode = name;
+    btn.title = spec.blurb || name;
+    btn.innerHTML = `<span class="mode-mark">${active ? '◉' : '○'}</span>`
+      + `<span class="mode-name">${esc(spec.label || name)}</span>`
+      + `<span class="mode-blurb">${esc(spec.blurb || '')}</span>`;
+    btn.onclick = () => window.__zim.setMode(name);
+    list.appendChild(btn);
+  }
+  const on = list.querySelector('.mode-row.active');
+  if (on) on.scrollIntoView({ block: 'nearest' });
 }
 
 /* ── the permission modal ───────────────────────────────────────────────── */

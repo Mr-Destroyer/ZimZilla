@@ -235,6 +235,11 @@ class WebHarness:
                                 and agent.scope.armed),
             "todos": list(getattr(agent, "todos", []) or []),
             "version": _version(),
+            # The panes, so a tab that opens mid-engagement paints the browser
+            # and the shell that are already running rather than an empty
+            # drawer. Both are cheap: neither touches Playwright or a socket.
+            "pentest": self.pentest_snapshot(active),
+            "rce": self.rce_snapshot(active),
         }
 
     # ---- publishing -------------------------------------------------------
@@ -335,6 +340,11 @@ class WebHarness:
         session.busy = True
         session.cancelled = False
         started = time.monotonic()
+        # The pentest browser and the RCE manager record their journals on
+        # worker threads. Attaching here — before the first tool call — is what
+        # makes a ``pb_act`` or an ``rce_exec`` visible in the browser while it
+        # is happening rather than after the turn ends.
+        self.attach_panes(session)
         self.publish(session, {"type": "turn_start",
                                "turn": session.agent.turn_count + 1,
                                "text": text})
@@ -567,6 +577,199 @@ class WebHarness:
         effort_mod.persist(value)
         return {"ok": True, "effort": value}
 
+    # ---- the panes --------------------------------------------------------
+    #
+    # The TUI has a pentest pane and an RCE pane: live views onto the same
+    # objects the model's tools drive, so the operator watches the browser and
+    # the shell while the model works. The web front-end had neither — a
+    # ``pb_open`` ran in the background and the operator saw a tool card and
+    # nothing else, which is the difference between watching an engagement and
+    # reading about one afterwards.
+    #
+    # What lives here is the *data*: a snapshot of each session, and a
+    # subscription that turns the session's own journal into bus events. The
+    # browser decides what that looks like, exactly as it does for a turn.
+
+    def _pentest(self, session):
+        """The pentest session for *session*, or None if it cannot load."""
+        try:
+            from .. import pentest as pb_mod
+            return pb_mod.manager_for(session.cfg)
+        except Exception:  # noqa: BLE001 - a broken pane must not kill a turn
+            return None
+
+    def _rce(self, session):
+        """The RCE manager for *session*, or None if it cannot load."""
+        try:
+            from .. import rce as rce_mod
+            return rce_mod.manager_for(session.cfg)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def pentest_snapshot(self, session) -> dict:
+        """The pentest browser as data, for a pane that is opening."""
+        pb = self._pentest(session)
+        if pb is None:
+            return {"ok": True, "kind": "pentest", "alive": False,
+                    "url": "", "shot": "", "events": [], "rules": [],
+                    "marks": 0, "seq": 0}
+        try:
+            snap = pb.snapshot()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "kind": "pentest",
+                    "error": f"{type(e).__name__}: {e}"}
+        return {"ok": True, "kind": "pentest", **snap}
+
+    def rce_snapshot(self, session) -> dict:
+        """The shared remote shell as data, for a pane that is opening."""
+        manager = self._rce(session)
+        if manager is None:
+            return {"ok": True, "kind": "rce", "sessions": [], "current": "",
+                    "events": [], "seq": 0}
+        try:
+            snap = manager.snapshot()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "kind": "rce",
+                    "error": f"{type(e).__name__}: {e}"}
+        return {"ok": True, "kind": "rce", **snap}
+
+    def attach_panes(self, session) -> None:
+        """Route the pentest and RCE journals onto the bus, once per session.
+
+        Both journals are written on worker threads — a ``pb_act`` runs on the
+        browser thread, an ``rce_exec`` on a worker — so the callback must not
+        touch the socket. It publishes to the bus, which hands the event to the
+        loop; the pump does the rest.
+
+        Idempotent: ``subscribe`` is on the session, not the pane, and a second
+        attach would paint every event twice.
+        """
+        pb = self._pentest(session)
+        if pb is not None and not getattr(pb, "_web_hooked", False):
+            setattr(pb, "_web_hooked", True)
+
+            def on_pb(event) -> None:
+                payload = (event.to_dict() if hasattr(event, "to_dict")
+                           else dict(event))
+                self.publish(session, {"type": "pentest_event",
+                                       "event": payload})
+
+            try:
+                pb.subscribe(on_pb)
+            except Exception:  # noqa: BLE001
+                setattr(pb, "_web_hooked", False)
+
+        manager = self._rce(session)
+        if manager is not None and not getattr(manager, "_web_hooked", False):
+            setattr(manager, "_web_hooked", True)
+
+            def on_rce(event) -> None:
+                payload = (event.to_dict() if hasattr(event, "to_dict")
+                           else dict(event))
+                self.publish(session, {"type": "rce_event", "event": payload})
+
+            try:
+                manager.subscribe(on_rce)
+            except Exception:  # noqa: BLE001
+                setattr(manager, "_web_hooked", False)
+
+    def pentest_act(self, session, action: str, **kw) -> dict:
+        """An operator action on the shared browser — a click, a goto, a reload.
+
+        Blocking: it is a browser round-trip. The caller runs it off the loop.
+        The journal event it records reaches the pane through the subscription,
+        so nothing is painted here.
+        """
+        pb = self._pentest(session)
+        if pb is None:
+            return {"ok": False, "error": "the pentest browser is not available"}
+        action = (action or "").strip().lower()
+        if not action:
+            return {"ok": False, "error": "no action given"}
+        try:
+            if action == "goto":
+                url = str(kw.get("url") or "").strip()
+                if not url:
+                    return {"ok": False, "error": "a url is required"}
+                pb.open(url, wait_ms=600)
+            else:
+                pb.act(action, x=kw.get("x"), y=kw.get("y"),
+                       mark=kw.get("mark"), text=str(kw.get("text") or ""),
+                       key=str(kw.get("key") or ""), dy=int(kw.get("dy") or 0),
+                       source="operator")
+        except Exception as e:  # noqa: BLE001 - a failed click must not kill the pane
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        # The picture is the pane's input device, so a click that changed the
+        # page has to change the picture. The model's own `pb_see` refreshes
+        # it; an operator click does not go through `pb_see`, so the pane asks
+        # for a fresh shot here. Nothing is recorded — this is a repaint, not
+        # an action, and a journal full of `see:` lines the operator never
+        # asked for is a journal that hides the model's.
+        shot = ""
+        try:
+            shot = pb.refresh_shot() or ""
+        except Exception:  # noqa: BLE001 - a failed repaint must not kill the pane
+            shot = ""
+        return {"ok": True, "kind": "pentest_acted", "action": action,
+                "shot": shot}
+
+    def pentest_close(self, session) -> dict:
+        """Close the shared browser. The journal is kept."""
+        pb = self._pentest(session)
+        if pb is None:
+            return {"ok": False, "error": "the pentest browser is not available"}
+        try:
+            pb.close()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": True, "kind": "pentest_closed"}
+
+    def rce_exec(self, session, command: str, session_id: str = "",
+                 timeout: int = 30) -> dict:
+        """Run a command on the target through the shared RCE session.
+
+        Blocking — a webshell round-trip or a reverse-shell read. The caller
+        runs it off the loop. The journal event reaches the pane through the
+        subscription, so the operator sees the same output the model would.
+        """
+        manager = self._rce(session)
+        if manager is None:
+            return {"ok": False, "error": "the RCE manager is not available"}
+        command = (command or "").strip()
+        if not command:
+            return {"ok": False, "error": "no command given"}
+        try:
+            result = manager.execute(session.cfg, command,
+                                     session_id=session_id,
+                                     timeout=timeout, source="operator")
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": True, "kind": "rce_ran", "session": result.session,
+                "exit": result.exit, "output": result.output,
+                "error": bool(result.error)}
+
+    def rce_select(self, session, session_id: str) -> dict:
+        """Make *session_id* the current RCE session."""
+        manager = self._rce(session)
+        if manager is None:
+            return {"ok": False, "error": "the RCE manager is not available"}
+        try:
+            found = manager.select(session_id)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": True, "kind": "rce_selected", "session": found}
+
+    def rce_close(self, session, session_id: str = "") -> dict:
+        """Close one RCE session (or the current one)."""
+        manager = self._rce(session)
+        if manager is None:
+            return {"ok": False, "error": "the RCE manager is not available"}
+        try:
+            manager.close(session_id, source="operator")
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": True, "kind": "rce_closed", "session_id": session_id}
+
     def set_think(self, session, on: bool) -> dict:
         session.cfg.show_thinking = bool(on)
         return {"ok": True, "show_thinking": bool(on)}
@@ -713,7 +916,21 @@ class WebHarness:
                     "enabled": list(self.skills.enabled)}
         if cmd == "compact":
             return {"ok": True, "kind": "compact_pending"}
-        if cmd in ("rce", "pentest-browser", "zimsuite", "bug-hunt", "osint",
+        if cmd == "pentest-browser":
+            # The pane is a view onto the session the tools drive, so the
+            # command opens the drawer and hands back the snapshot. With a URL
+            # it also navigates — the same gesture the TUI's command makes.
+            self.attach_panes(session)
+            url = " ".join(args).strip()
+            if url:
+                result = self.pentest_act(session, "goto", url=url)
+                if not result.get("ok"):
+                    return result
+            return {"ok": True, "kind": "pentest", **self.pentest_snapshot(session)}
+        if cmd == "rce":
+            self.attach_panes(session)
+            return {"ok": True, "kind": "rce", **self.rce_snapshot(session)}
+        if cmd in ("zimsuite", "bug-hunt", "osint",
                    "leadgen", "shodan-search", "ad", "crack", "payload",
                    "phish", "reverse-engineer", "image-gen", "clip",
                    "obfuscate", "scope-validator", "findings", "stop-hunt",

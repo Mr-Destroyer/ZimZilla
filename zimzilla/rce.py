@@ -647,6 +647,28 @@ class RCEManager:
                      "Operator entries are facts about commands already run; do not repeat them.")
         return "\n".join(lines), newest
 
+    # ---- what a pane needs to paint itself --------------------------------
+    def snapshot(self, *, limit: int = 200) -> dict:
+        """Everything a pane needs to draw this manager, in one answer.
+
+        The TUI's pane is handed its state by the app. A browser tab has no
+        such thing: it opens, and it has to paint the sessions that are already
+        open and the journal that is already written. Nothing here blocks on a
+        transport, so it is safe to call from the event loop while a command is
+        in flight.
+        """
+        with self.lock:
+            sessions = self.list_sessions()
+            events = [e.to_dict() for e in self.events[-limit:]]
+            current = self.current
+            seq = self.seq
+        return {
+            "sessions": sessions,
+            "current": current,
+            "seq": seq,
+            "events": events,
+        }
+
 
 _MANAGER_KEY = "_rce_manager"
 

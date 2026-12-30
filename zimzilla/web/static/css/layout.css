@@ -1,5 +1,15 @@
 /* layout.css — the shell: top bar, three columns, transcript, composer. */
 
+/* The `hidden` attribute is the whole show/hide mechanism in this interface:
+ * the workbench, the stop button, the screenshot, the pickers and the modals
+ * are all toggled by setting `.hidden = true`. The UA stylesheet's
+ * `[hidden] { display: none }` loses to any author rule that sets `display`,
+ * and every one of those elements sets `display: flex` or `display: grid` —
+ * so without this line the workbench is "hidden" and still on screen, the
+ * stop button is "hidden" and still clickable, and the screenshot is "hidden"
+ * and still painted. One rule, at the top, so it cannot be forgotten again. */
+[hidden] { display: none !important; }
+
 .app {
   position: relative;
   z-index: 3;
@@ -203,6 +213,12 @@
   grid-template-columns: 232px minmax(0, 1fr) 232px;
   flex: 1 1 auto;
   min-height: 0;
+  /* The workbench is docked, not floating: when it opens the body gives up
+   * exactly its width, so the composer and the send button stay reachable.
+   * A drawer that covers the one control the operator needs next is a drawer
+   * that has to be closed before every message. */
+  margin-right: var(--wb-w, 0px);
+  transition: margin-right 0.24s var(--ease-out);
 }
 
 .rail {
@@ -601,6 +617,12 @@
 .tool-card.error {
   border-color: color-mix(in srgb, var(--red) 40%, transparent);
 }
+/* A tool call the operator stopped. Not an error — the call did not fail, it
+ * was interrupted — so it is dimmed rather than reddened. */
+.tool-card.abandoned {
+  border-color: color-mix(in srgb, var(--text-faint) 40%, transparent);
+  opacity: 0.7;
+}
 .tool-head {
   display: flex;
   align-items: center;
@@ -632,6 +654,7 @@
 }
 .tool-card.running .tool-status { color: var(--amber); }
 .tool-card.error .tool-status { color: var(--red); }
+.tool-card.abandoned .tool-status { color: var(--text-faint); }
 .tool-body {
   padding: 10px 12px;
   font-size: 11.5px;
@@ -747,6 +770,40 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+/* The stop button. It sits beside send and only exists while a turn is
+ * running, because a stop button that is always there is a button the
+ * operator has to read before they can trust it. Red, not the theme colour:
+ * this is the one control in the composer that throws work away. */
+.stop-btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  border: 1px solid color-mix(in srgb, var(--red) 55%, transparent);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--red);
+  transition: color 0.2s, border-color 0.2s, background 0.2s, transform 0.15s;
+  animation: stop-in 0.2s var(--ease-out) both;
+}
+.stop-btn:hover {
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 24%, transparent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--red) 35%, transparent);
+}
+.stop-btn:active { transform: scale(0.94); }
+.stop-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  stroke: none;
+}
+/* While a turn runs the send button steps aside: the operator's next action
+ * is stop, not send, and two buttons that both look like "go" is how a
+ * misclick throws a turn away. */
+.composer.busy .send-btn { display: none; }
 
 /* ── the theme panel ────────────────────────────────────────────────────── */
 
@@ -1086,6 +1143,452 @@
 }
 .palette-list .pal-cmd { color: var(--primary); }
 .palette-list .pal-desc { color: var(--text-faint); font-size: 11px; }
+
+/* ── the mode picker ────────────────────────────────────────────────────── */
+
+.mode-panel { width: 320px; }
+.mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 56vh;
+  overflow-y: auto;
+}
+.mode-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s, background 0.2s, transform 0.15s;
+}
+.mode-row:hover {
+  border-color: var(--line);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+.mode-row.active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.mode-row.loud.active {
+  border-color: var(--red);
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+.mode-row .mode-mark {
+  flex: 0 0 auto;
+  width: 10px;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.mode-row.active .mode-mark { color: currentColor; }
+.mode-row .mode-name {
+  flex: 0 0 auto;
+  min-width: 62px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-size: 10px;
+}
+.mode-row .mode-blurb {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1.35;
+}
+.mode-row.active .mode-blurb { color: var(--text-dim); }
+
+/* ── the workbench: the pentest browser and the RCE shell ───────────────── */
+
+.workbench {
+  position: fixed;
+  top: 46px;
+  right: 0;
+  bottom: 0;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  width: var(--wb-w, min(560px, 46vw));
+  border-left: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 97%, var(--primary) 3%);
+  box-shadow: -18px 0 50px color-mix(in srgb, var(--bg) 70%, transparent);
+  animation: wb-in 0.24s var(--ease-out) both;
+}
+/* The width the body gives up when the drawer is open. Set on :root by the
+ * pane module, so the drawer and the space it takes are one number. */
+:root { --wb-w: 0px; }
+:root.wb-open { --wb-w: min(560px, 46vw); }
+/* The right rail is the sessions and the activity feed — the same side of the
+ * screen the workbench docks to. With the drawer open there is not room for
+ * both, and the transcript is the thing that must not be squeezed: it is what
+ * the operator is reading. The rail comes back the moment the drawer closes. */
+:root.wb-open .rail-right { display: none; }
+:root.wb-open .body { grid-template-columns: 232px minmax(0, 1fr); }
+.wb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.wb-tabs { display: flex; gap: 6px; }
+.wb-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+.wb-tab:hover { color: var(--text); border-color: var(--line); }
+.wb-tab.active {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.wb-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.wb-dot.live {
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+/* A dot that says "something happened in here while you were not looking".
+ * The drawer is closed and the model is driving the browser: without this the
+ * operator has no way to know there is anything to see. */
+.wb-dot.unseen {
+  background: var(--amber);
+  box-shadow: 0 0 10px var(--amber);
+  animation: pulse 0.9s ease-in-out infinite;
+}
+.wb-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* the pentest browser */
+.pb-bar {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.pb-bar input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  outline: none;
+}
+.pb-bar input:focus { border-color: var(--primary); }
+.pb-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 10px;
+  color: var(--text-dim);
+  flex: 0 0 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.pb-meta .dim { color: var(--text-faint); }
+.pb-shot {
+  position: relative;
+  flex: 0 0 auto;
+  max-height: 46%;
+  overflow: auto;
+  background: color-mix(in srgb, var(--bg) 90%, black 10%);
+  border-bottom: 1px solid var(--line-soft);
+}
+.pb-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: crosshair;
+}
+.pb-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+/* The one line that says the picture is clickable. Without it the pane is a
+ * screenshot, and a screenshot is something you look at, not something you
+ * drive. */
+.pb-hint {
+  flex: 0 0 auto;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pb-shot img.busy { opacity: 0.55; }
+.pb-journal {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.pb-ev {
+  display: flex;
+  gap: 6px;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+.pb-ev .pb-glyph { flex: 0 0 auto; color: var(--text-faint); }
+.pb-ev.net .pb-glyph { color: var(--primary); }
+.pb-ev.console .pb-glyph { color: var(--amber); }
+.pb-ev.dialog .pb-glyph { color: var(--accent); }
+.pb-ev.blocked .pb-glyph { color: var(--red); }
+.pb-ev.tamper .pb-glyph { color: var(--accent); }
+.pb-ev.action .pb-glyph { color: var(--primary); }
+.pb-ev .pb-src {
+  flex: 0 0 auto;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+}
+.pb-ev .pb-src.model { color: var(--primary); }
+.pb-ev .pb-src.operator { color: var(--accent); }
+
+/* the RCE shell */
+.rce-sessions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.rce-sess {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 10px;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+.rce-sess:hover { color: var(--text); border-color: var(--line); }
+.rce-sess.active {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.rce-sess .rce-kind {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--text-faint);
+}
+.rce-sess.dead { opacity: 0.45; }
+.rce-empty {
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.rce-ev .rce-note { color: var(--text-dim); }
+.rce-ev.session .rce-note { color: var(--accent); }
+.rce-ev.error .rce-note { color: var(--red); }
+.rce-journal {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.rce-ev { word-break: break-word; }
+.rce-ev .rce-cmd { color: var(--primary); }
+.rce-ev .rce-cmd::before { content: '❯ '; color: var(--text-faint); }
+.rce-ev .rce-out {
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  padding-left: 12px;
+}
+.rce-ev.error .rce-out { color: var(--red); }
+.rce-ev .rce-tag {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+  margin-left: 6px;
+}
+.rce-ev .rce-tag.operator { color: var(--accent); }
+.rce-ev .rce-tag.model { color: var(--primary); }
+.rce-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.rce-prompt { color: var(--primary); font-size: 12px; }
+.rce-input input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  outline: none;
+}
+.rce-input input:focus { border-color: var(--primary); }
+
+/* ── the todo panel ─────────────────────────────────────────────────────── */
+
+.todos-panel { display: flex; flex-direction: column; min-height: 0; }
+.todo-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.todo-head .panel-title { margin: 0; }
+.todo-count {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--text-faint);
+}
+.todo-count b { color: var(--primary); font-weight: 600; }
+.todo-bar {
+  height: 2px;
+  margin-bottom: 10px;
+  border-radius: 2px;
+  background: var(--line-soft);
+  overflow: hidden;
+}
+.todo-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--primary);
+  box-shadow: 0 0 8px var(--glow);
+  transition: width 0.4s var(--ease-out);
+}
+.todos { gap: 6px; }
+/* The base `.todos li` rules are for the old one-line list: a strike-through
+ * on the whole row and a dim colour. A card with a checkbox, a note and a
+ * status has to opt out of both — the strike belongs on the text, not on the
+ * note that explains what was found. */
+.todos li.todo-item {
+  color: var(--text-dim);
+  text-decoration: none;
+  font-size: 11px;
+}
+.todo-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: transparent;
+  transition: border-color 0.2s, background 0.2s, opacity 0.2s;
+}
+.todo-item .todo-box {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  margin-top: 2px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  display: grid;
+  place-items: center;
+  font-size: 8px;
+  line-height: 1;
+  color: var(--bg);
+}
+.todo-item .todo-body { flex: 1 1 auto; min-width: 0; }
+.todo-item .todo-text {
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  word-break: break-word;
+}
+.todo-item .todo-note {
+  display: block;
+  margin-top: 3px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-faint);
+  word-break: break-word;
+}
+.todo-item .todo-id {
+  flex: 0 0 auto;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  margin-top: 2px;
+}
+.todo-item.done {
+  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+  background: color-mix(in srgb, var(--primary) 5%, transparent);
+}
+.todo-item.done .todo-box {
+  border-color: var(--primary);
+  background: var(--primary);
+  box-shadow: 0 0 8px var(--glow);
+}
+.todo-item.done .todo-text { color: var(--text-faint); text-decoration: line-through; }
+.todo-item.done .todo-note { opacity: 0.7; }
+.todo-item.active {
+  border-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 7%, transparent);
+}
+.todo-item.active .todo-box {
+  border-color: var(--amber);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--amber) 50%, transparent);
+}
+.todo-item.active .todo-text { color: var(--text); }
 
 /* ── responsive ─────────────────────────────────────────────────────────── */
 

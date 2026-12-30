@@ -34,6 +34,10 @@ export const state = {
   scopeArmed: false,
   todos: [],
   version: '',
+  // The pentest browser's viewport, so a click on the picture can be mapped
+  // back to a page pixel. It is a fact about the browser the engine launched,
+  // not about this tab, which is why it arrives in the snapshot.
+  pentestViewport: { width: 1280, height: 800 },
   // per-session transcript, keyed by uid
   transcripts: new Map(),
   // live turn state

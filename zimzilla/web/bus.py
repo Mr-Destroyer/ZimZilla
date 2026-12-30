@@ -126,6 +126,10 @@ class EventBus:
         self._pending: dict[int, dict[str, str]] = {}
         self._task: asyncio.Task | None = None
         self._stopped = False
+        #: The loop the queues belong to. Captured in :meth:`start`, because
+        #: ``asyncio.Queue`` is not thread-safe and the pentest browser and the
+        #: RCE manager record their journals on worker threads.
+        self._loop: asyncio.AbstractEventLoop | None = None
         #: Counters, for the /stats endpoint and for tests.
         self.published = 0
         self.flushed = 0
@@ -136,6 +140,10 @@ class EventBus:
         if self._task is not None and not self._task.done():
             return
         self._stopped = False
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - started outside a loop
+            self._loop = None
         self._task = asyncio.create_task(self._ticker(), name="zim-bus-tick")
 
     async def stop(self) -> None:
@@ -181,7 +189,30 @@ class EventBus:
         Synchronous on purpose: it is called from inside the turn loop, and a
         turn must never await the network. The queue is the only thing between
         the engine and the socket.
+
+        Safe to call from any thread. The pentest browser and the RCE manager
+        record their journals on worker threads — a ``pb_act`` runs on the
+        browser thread, an ``rce_exec`` on a worker — and an ``asyncio.Queue``
+        is not thread-safe. A call from off the loop is handed to the loop with
+        ``call_soon_threadsafe`` rather than touching the queue directly, which
+        is what keeps a live journal from corrupting the socket's queue.
         """
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not loop:
+                try:
+                    loop.call_soon_threadsafe(self._publish_now, uid, event)
+                    return
+                except RuntimeError:  # pragma: no cover - loop closing
+                    return
+        self._publish_now(uid, event)
+
+    def _publish_now(self, uid: int, event: dict) -> None:
+        """The loop-thread half of :meth:`publish`."""
         self.published += 1
         etype = event.get("type")
         if etype in COALESCED:

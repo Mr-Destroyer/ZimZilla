@@ -326,9 +326,18 @@ def test_harness_commands() -> None:
           h.command(session, "/limits").get("kind") == "limits")
     check("harness: an unknown command is refused, not ignored",
           not h.command(session, "/nope")["ok"])
-    # A command that needs a pane says so rather than pretending.
+    # The pane commands answer with a snapshot now: the web front-end has the
+    # panes, so `/rce` and `/pentest-browser` open the drawer rather than
+    # pointing at the TUI.
     result = h.command(session, "/rce")
-    check("harness: a pane-only command explains itself",
+    check("harness: /rce answers with a snapshot",
+          result["ok"] and result.get("kind") == "rce", str(result)[:200])
+    result = h.command(session, "/pentest-browser")
+    check("harness: /pentest-browser answers with a snapshot",
+          result["ok"] and result.get("kind") == "pentest", str(result)[:200])
+    # A command that still needs a terminal says so rather than pretending.
+    result = h.command(session, "/ad")
+    check("harness: a terminal-only command explains itself",
           not result["ok"] and "TUI" in result["error"], str(result))
 
 
@@ -1011,6 +1020,379 @@ def test_requirements() -> None:
 
 
 # ---------------------------------------------------------------------------
+# the workbench: the pentest browser and the RCE shell
+# ---------------------------------------------------------------------------
+
+def test_pane_snapshots() -> None:
+    """Both panes answer a snapshot without touching a browser or a socket.
+
+    The snapshot is what a tab paints itself from when it opens mid-engagement,
+    and it is called from the event loop while the model may be mid-``pb_act``.
+    So the contract is: no Playwright, no transport, no raise.
+    """
+    from zimzilla.config import Config
+    from zimzilla import pentest as pb_mod
+    from zimzilla import rce as rce_mod
+
+    cfg = Config.from_env(workdir=ROOT)
+    pb = pb_mod.manager_for(cfg)
+    snap = pb.snapshot()
+    for key in ("alive", "url", "status", "mime", "shot", "marks", "seq",
+                "events", "rules", "viewport"):
+        check(f"pentest snapshot: has {key}", key in snap, str(sorted(snap)))
+    check("pentest snapshot: a closed browser is not alive",
+          snap["alive"] is False)
+    check("pentest snapshot: the viewport is the one the browser launches at",
+          snap["viewport"].get("width") == 1280
+          and snap["viewport"].get("height") == 800, str(snap["viewport"]))
+    check("pentest snapshot: the journal is a list", isinstance(snap["events"], list))
+
+    manager = rce_mod.manager_for(cfg)
+    rsnap = manager.snapshot()
+    for key in ("sessions", "current", "seq", "events"):
+        check(f"rce snapshot: has {key}", key in rsnap, str(sorted(rsnap)))
+    check("rce snapshot: sessions is a list",
+          isinstance(rsnap["sessions"], list))
+    check("rce snapshot: events is a list", isinstance(rsnap["events"], list))
+
+
+def test_pane_ops() -> None:
+    """The harness answers the pane ops, and refuses them honestly."""
+    from zimzilla.config import Config
+    from zimzilla.web.harness import WebHarness
+
+    from zimzilla.web.bus import EventBus
+
+    cfg = Config.from_env(workdir=ROOT)
+    harness = WebHarness(cfg, EventBus())
+    session = harness.session()
+
+    snap = harness.pentest_snapshot(session)
+    check("harness: pentest_snapshot answers ok", snap.get("ok") is True, str(snap))
+    check("harness: pentest_snapshot is a pentest kind",
+          snap.get("kind") == "pentest")
+    rsnap = harness.rce_snapshot(session)
+    check("harness: rce_snapshot answers ok", rsnap.get("ok") is True, str(rsnap))
+    check("harness: rce_snapshot is an rce kind", rsnap.get("kind") == "rce")
+
+    # An operator action with no action is a refusal, not a crash. (A click
+    # with no browser is *not* refused: `act` restarts the browser, which is
+    # the same thing `pb_open` does — so the test must not use one, or it
+    # launches Playwright.)
+    acted = harness.pentest_act(session, "   ")
+    check("harness: pentest_act with no action refuses",
+          acted.get("ok") is False and "error" in acted, str(acted))
+    # A goto with no url is refused before the browser is touched.
+    gone = harness.pentest_act(session, "goto", url="")
+    check("harness: pentest_act goto needs a url",
+          gone.get("ok") is False, str(gone))
+    # An empty command is refused before the transport is touched.
+    ran = harness.rce_exec(session, "   ")
+    check("harness: rce_exec needs a command",
+          ran.get("ok") is False, str(ran))
+
+    # The state payload carries both panes, so a cold tab paints them.
+    payload = harness.state_payload()
+    check("harness: the state payload carries the pentest pane",
+          "pentest" in payload and payload["pentest"].get("kind") == "pentest")
+    check("harness: the state payload carries the rce pane",
+          "rce" in payload and payload["rce"].get("kind") == "rce")
+
+
+def test_pane_events_reach_the_bus() -> None:
+    """A journal event recorded on a worker thread reaches the socket.
+
+    This is the whole point of the workbench: a ``pb_act`` runs on the browser
+    thread and an ``rce_exec`` on a worker, and the operator has to see it
+    while it is happening. The bus is the only path from that thread to the
+    socket, and an ``asyncio.Queue`` is not thread-safe — so the publish has to
+    hand off to the loop.
+    """
+    import threading
+
+    from zimzilla.config import Config
+    from zimzilla.web.bus import EventBus
+    from zimzilla.web.harness import WebHarness
+
+    async def run() -> None:
+        cfg = Config.from_env(workdir=ROOT)
+        bus = EventBus(tick=0.02)
+        bus.start()
+        harness = WebHarness(cfg, bus)
+        session = harness.session()
+        sub = bus.subscribe(session.uid)
+        harness.attach_panes(session)
+
+        pb = harness._pentest(session)  # noqa: SLF001 - same package
+        check("panes: the pentest session is attached", pb is not None)
+        if pb is not None:
+            # Record from a worker thread, the way the browser thread does.
+            done = threading.Event()
+
+            def worker() -> None:
+                pb._record(kind="net", source="page", method="GET",  # noqa: SLF001
+                           url="http://example.test/api", status=200)
+                done.set()
+
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join(timeout=5)
+            await asyncio.sleep(0.12)
+
+            seen = []
+            while not sub.queue.empty():
+                kind, payload = sub.queue.get_nowait()
+                if kind == "event":
+                    seen.append(payload)
+            check("panes: a worker-thread journal event reaches the bus",
+                  any(e.get("type") == "pentest_event" for e in seen),
+                  str([e.get("type") for e in seen]))
+            check("panes: the event carries the journal record",
+                  any((e.get("event") or {}).get("kind") == "net"
+                      for e in seen if e.get("type") == "pentest_event"))
+
+        manager = harness._rce(session)  # noqa: SLF001
+        check("panes: the rce manager is attached", manager is not None)
+        if manager is not None:
+            done = threading.Event()
+
+            def worker2() -> None:
+                manager._record("rce-1", "command", "model", "id")  # noqa: SLF001
+                done.set()
+
+            thread = threading.Thread(target=worker2)
+            thread.start()
+            thread.join(timeout=5)
+            await asyncio.sleep(0.12)
+            seen = []
+            while not sub.queue.empty():
+                kind, payload = sub.queue.get_nowait()
+                if kind == "event":
+                    seen.append(payload)
+            check("panes: a worker-thread rce event reaches the bus",
+                  any(e.get("type") == "rce_event" for e in seen),
+                  str([e.get("type") for e in seen]))
+
+        # Attaching twice must not double-publish: `subscribe` is on the
+        # session, not the pane.
+        harness.attach_panes(session)
+        if pb is not None:
+            before = len(pb.subscribers)
+            harness.attach_panes(session)
+            check("panes: attach_panes is idempotent",
+                  len(pb.subscribers) == before,
+                  f"{before} -> {len(pb.subscribers)}")
+
+        await bus.stop()
+
+    asyncio.run(run())
+
+
+def test_shot_route() -> None:
+    """`/api/shot` serves the session's own screenshot and nothing else.
+
+    The path is never taken from the query string: a route that serves any file
+    a caller names is a file-read hole with a token in front of it.
+    """
+    from aiohttp import web as aiohttp_web
+
+    from zimzilla.config import Config
+    from zimzilla.web.server import WebServer
+
+    async def run() -> None:
+        cfg = Config.from_env(workdir=ROOT)
+        server = WebServer(cfg, host="127.0.0.1", port=0)
+        await server.start()
+        port = server._site._server.sockets[0].getsockname()[1]  # noqa: SLF001
+        base = f"http://127.0.0.1:{port}"
+        import aiohttp
+
+        async with aiohttp.ClientSession() as http:
+            async with http.get(f"{base}/api/shot") as r:
+                check("shot: a request with no token is refused", r.status == 403)
+            async with http.get(
+                    f"{base}/api/shot?token={server.token}") as r:
+                # No screenshot has been taken in this process.
+                check("shot: no screenshot yet is a 404", r.status == 404,
+                      str(r.status))
+            # A caller-supplied path is not a parameter this route reads.
+            async with http.get(
+                    f"{base}/api/shot?token={server.token}&path=/etc/passwd") as r:
+                check("shot: a caller-supplied path is ignored", r.status == 404,
+                      str(r.status))
+        await server.stop()
+
+    asyncio.run(run())
+
+
+def test_workbench_client() -> None:
+    """The client half of the workbench: the drawer, the stop button, the modes.
+
+    These are the lines that were missing — the backend had the ops and the
+    CSS had the rules, and the pentest browser was invisible because nothing
+    ever opened the drawer or painted the journal.
+    """
+    static = ROOT / "zimzilla" / "web" / "static"
+    html = (static / "index.html").read_text()
+    main = (static / "js" / "main.js").read_text()
+    render = (static / "js" / "render.js").read_text()
+    panes = (static / "js" / "panes.js").read_text()
+    layout = (static / "css" / "layout.css").read_text()
+    anim = (static / "css" / "anim.css").read_text()
+
+    # The stop button: in the composer, hidden until a turn runs, and the same
+    # function as Ctrl+C.
+    check("client: the composer has a stop button",
+          'id="btn-stop"' in html and 'class="stop-btn"' in html)
+    check("client: the stop button starts hidden",
+          'id="btn-stop"' in html and 'hidden' in html.split('id="btn-stop"')[1][:200])
+    check("client: the stop button is wired to stopTurn",
+          "el['btn-stop'].onclick = stopTurn" in main)
+    check("client: the cancel button is the same function",
+          "el['btn-cancel'].onclick = stopTurn" in main)
+    check("client: stop sends the cancel op",
+          "conn.send({ op: 'cancel', session: state.active })" in main)
+    check("client: Ctrl+C stops a running turn",
+          "ev.key.toLowerCase() === 'c'" in main and "stopTurn()" in main)
+    check("client: Ctrl+C does not kill a turn while text is selected",
+          "getSelection()" in main and "selecting" in main)
+    check("client: the stop button shows only while busy",
+          "el['btn-stop'].hidden = !busy" in render)
+    check("client: the composer is marked busy",
+          "el.composer.classList.toggle('busy', busy)" in render)
+    check("client: the send button steps aside while busy",
+          ".composer.busy .send-btn { display: none; }" in layout)
+
+    # The mode picker: the chip opens a panel of buttons, a click sends the
+    # same `/mode <name>` the operator would have typed.
+    check("client: the page has a mode picker",
+          'id="mode-panel"' in html and 'id="mode-list"' in html)
+    check("client: the mode chip opens the picker",
+          "el['chip-mode'].onclick = () => toggleModePanel()" in main)
+    check("client: the mode picker asks the engine for the list",
+          "conn.send({ op: 'command', text: '/mode'" in main)
+    check("client: a mode row sends the switch",
+          "conn.send({ op: 'mode', mode: name" in main)
+    check("client: the mode picker closes on a pick",
+          "toggleModePanel(false)" in main)
+    check("client: the mode picker closes on Escape",
+          "if (!el['mode-panel'].hidden) toggleModePanel(false)" in main)
+    check("client: the mode picker closes on an outside click",
+          "!el['chip-mode'].contains(ev.target)" in main)
+    check("render: the mode list is built as buttons",
+          "export function renderModeList" in render
+          and "btn.onclick = () => window.__zim.setMode(name)" in render)
+    check("render: the active mode is marked",
+          "name === current" in render and "'◉' : '○'" in render)
+    check("render: the loud modes are marked",
+          "LOUD_MODES" in render and "blackhat" in render)
+    check("render: the mode list is cached in the element map",
+          "'mode-panel', 'mode-list'" in render)
+
+    # The workbench: the drawer, the two panes, and the events that paint them.
+    check("client: the page has a workbench drawer",
+          'id="workbench"' in html and 'id="wb-pane-pentest"' in html
+          and 'id="wb-pane-rce"' in html)
+    check("client: the workbench has a screenshot element",
+          'id="pb-img"' in html and 'id="pb-journal"' in html)
+    check("client: the workbench has an rce journal and command line",
+          'id="rce-journal"' in html and 'id="rce-cmd"' in html)
+    check("client: the workbench module is loaded",
+          "import * as P from './panes.js'" in main)
+    check("client: the pane elements are cached",
+          "P.cachePaneElements()" in main)
+    check("client: the workbench button toggles the drawer",
+          "P.toggleWorkbench()" in main)
+    check("client: opening the workbench asks for a fresh snapshot",
+          "conn.send({ op: 'pentest', session: state.active })" in main
+          and "conn.send({ op: 'rce', session: state.active })" in main)
+    check("client: the pentest journal event is handled",
+          "case 'pentest_event':" in main and "P.pentestEvent(msg.event)" in main)
+    check("client: the rce journal event is handled",
+          "case 'rce_event':" in main and "P.rceEvent(msg.event)" in main)
+    check("client: a pb_* tool call opens the pentest pane",
+          "function openPaneForTool" in main
+          and "name.startsWith('pb_')" in main)
+    check("client: an rce_* tool call opens the rce pane",
+          "name.startsWith('rce_')" in main)
+    check("client: the tool's own meta drives the pane",
+          "function applyPaneMeta" in main
+          and "meta.pentest_pane" in main and "meta.rce_pane" in main)
+    check("client: a pb_close hides the drawer",
+          "if (action === 'hide')" in main and "P.closeWorkbench()" in main)
+    check("client: the snapshot's panes are applied",
+          "if (s.pentest) P.renderPentest(s.pentest)" in main
+          and "if (s.rce) P.renderRce(s.rce)" in main)
+    check("client: a session switch clears the pane journals",
+          "P.resetPanes()" in main)
+    check("client: the screenshot is fetched from the shot route",
+          "/api/shot?session=" in panes)
+    check("client: the screenshot is cache-busted",
+          "&t=${Date.now()}" in panes)
+    check("client: a click on the picture is a click on the page",
+          "export function shotClick" in panes
+          and "window.__zim.pentestAct({ action: 'click', x, y })" in panes)
+    check("client: the click is scaled by the viewport",
+          "vp.width / rect.width" in panes and "vp.height / rect.height" in panes)
+    check("client: the viewport comes from the snapshot",
+          "pentestViewport" in main and "s.pentest && s.pentest.viewport" in main)
+    check("client: the rce command line sends rce_exec",
+          "window.__zim.rceExec(command)" in main
+          and "conn.send({ op: 'rce_exec', command" in main)
+    check("client: the pentest url bar sends a goto",
+          "window.__zim.pentestGoto(url)" in main
+          and "op: 'pentest_act', action: 'goto'" in main)
+    check("client: the pane ops are on the public API",
+          "pentestAct(payload)" in main and "rceExec(command)" in main)
+    check("client: the pane journal is capped",
+          "box.children.length > 600" in panes)
+    check("client: the pane journal is append-only",
+          "box.appendChild(pbLine(ev))" in panes)
+    check("client: a pane event is not appended twice",
+          "if (seq && seq <= pbSeq) return;" in panes)
+
+    # The `hidden` attribute has to actually hide. Every one of these elements
+    # sets `display`, which beats the UA stylesheet's `[hidden]` rule — so
+    # without the author rule the workbench is "hidden" and still on screen.
+    check("css: [hidden] actually hides",
+          "[hidden] { display: none !important; }" in layout)
+    check("css: the workbench is docked, not floating over the composer",
+          "margin-right: var(--wb-w, 0px)" in layout
+          and ":root.wb-open { --wb-w:" in layout)
+    check("css: the right rail steps aside for the drawer",
+          ":root.wb-open .rail-right { display: none; }" in layout)
+    check("css: the stop button has its keyframe",
+          "@keyframes stop-in" in anim)
+    check("css: the workbench has its keyframe",
+          "@keyframes wb-in" in anim)
+
+    # The todo panel: a card per item, a checkbox, the note, a progress bar.
+    check("client: the todo panel has a count and a bar",
+          'id="todo-count"' in html and 'id="todo-bar-fill"' in html)
+    check("render: a todo is a card with a checkbox",
+          "li.className = 'todo-item'" in render
+          and "box_.className = 'todo-box'" in render)
+    check("render: a done todo is ticked",
+          "box_.textContent = isDone ? '✓' : ''" in render)
+    check("render: the note is painted",
+          "note.className = 'todo-note'" in render)
+    check("render: the first pending item is the active one",
+          "const isActive = !isDone && !activeSeen;" in render)
+    check("render: the progress bar is a width",
+          "bar.style.width = total ?" in render)
+    check("render: the count is done/total",
+          "`<b>${done}</b>/${total}`" in render)
+
+    # A cancelled turn leaves its last tool card saying RUNNING for ever.
+    check("render: a running tool card can be abandoned",
+          "export function abandonRunningTools" in render)
+    check("client: a finished turn abandons running tool cards",
+          "R.abandonRunningTools()" in main)
+    check("css: an abandoned tool card is dimmed, not reddened",
+          ".tool-card.abandoned" in layout)
+
+
+# ---------------------------------------------------------------------------
 
 def main() -> int:
     tests = [
@@ -1030,6 +1412,11 @@ def main() -> int:
         test_client_files,
         test_cli_flag,
         test_requirements,
+        test_pane_snapshots,
+        test_pane_ops,
+        test_pane_events_reach_the_bus,
+        test_shot_route,
+        test_workbench_client,
     ]
     for fn in tests:
         try:

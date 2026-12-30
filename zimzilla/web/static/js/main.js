@@ -12,11 +12,13 @@ import {
   noteActivity,
 } from './store.js';
 import * as R from './render.js';
+import * as P from './panes.js';
 import {
   playBoot, startRain, bindVisibility, themeSweep, flash,
 } from './anim.js';
 
 const el = R.cacheElements();
+P.cachePaneElements();
 
 /* ── the socket ─────────────────────────────────────────────────────────── */
 
@@ -80,6 +82,10 @@ function handleEvent(msg) {
       const summary = summariseCall(msg.name, msg.args || {});
       R.appendToolCard({ name: msg.name, summary, id: msg.id });
       noteActivity(msg.name, '');
+      // A `pb_*` or `rce_*` call is the model driving the shared browser or
+      // the shared shell. The drawer opens on it: the operator asked to see
+      // what it does, and a tool card that says "pb_open" is not seeing it.
+      openPaneForTool(msg.name);
       break;
     }
 
@@ -93,6 +99,10 @@ function handleEvent(msg) {
       });
       noteActivity(msg.name + (msg.is_error ? ' failed' : ' done'),
         msg.is_error ? 'err' : 'ok');
+      // The tool's own meta says what the pane should do with it: a `pb_open`
+      // carries the screenshot path, a `pb_close` says hide, a `pb_net` says
+      // refresh. The engine already decided; the client only has to obey.
+      applyPaneMeta(msg.name, msg.meta);
       break;
     }
 
@@ -113,6 +123,9 @@ function handleEvent(msg) {
     case 'turn_done':
       R.endStream();
       R.endReasoning();
+      // A cancelled turn never delivers the result of the tool it was in the
+      // middle of, so the card would say RUNNING for ever.
+      R.abandonRunningTools();
       set({
         busy: false,
         usage: {
@@ -135,6 +148,20 @@ function handleEvent(msg) {
     case 'todos':
       set({ todos: msg.todos || [] }, 'todos');
       R.renderTodos();
+      break;
+
+    // The pentest browser and the RCE shell record their journals on worker
+    // threads, and the harness routes them onto the bus. These two arms are
+    // what make a `pb_act` or an `rce_exec` visible while it is happening
+    // rather than after the turn ends — the whole reason the workbench exists.
+    case 'pentest_event':
+      P.pentestEvent(msg.event);
+      P.markUnseen('pentest');
+      break;
+
+    case 'rce_event':
+      P.rceEvent(msg.event);
+      P.markUnseen('rce');
       break;
 
     case 'sys':
@@ -312,6 +339,10 @@ function applyState(s) {
     // without this a reload paints 0 turns and $0.0000 on a session that has
     // done both — the numbers are the agent's, not the tab's.
     usage: s.usage || state.usage,
+    // The viewport the pentest browser was launched at, so a click on the
+    // picture maps back to a page pixel. It is a fact about the browser, not
+    // about this tab.
+    pentestViewport: (s.pentest && s.pentest.viewport) || state.pentestViewport,
   }, 'state');
 
   R.applyPalette(s.palette);
@@ -322,6 +353,14 @@ function applyState(s) {
   R.renderStats();
   R.renderThemeGrid();
   R.renderStageState();
+  // The panes, so a tab that opens mid-engagement paints the browser and the
+  // shell that are already running rather than an empty drawer. The journals
+  // are per-session, so the pane's copy is cleared first: appending the new
+  // session's snapshot to the old session's log would show one engagement's
+  // requests under another's name.
+  P.resetPanes();
+  if (s.pentest) P.renderPentest(s.pentest);
+  if (s.rce) P.renderRce(s.rce);
   replayTranscript(s.transcript);
 }
 
@@ -340,6 +379,61 @@ function replayTranscript(messages) {
     R.appendMessage({ role: m.role, text: m.text });
   }
   R.scrollToBottom();
+}
+
+/* ── the workbench, driven by the model's own tool calls ───────────────── */
+
+/* Which tools belong to which pane. A `pb_*` call is the shared browser, an
+ * `rce_*` call is the shared shell; anything else is not the workbench's
+ * business and must not yank the drawer open. */
+function paneForTool(name) {
+  if (!name) return '';
+  if (name.startsWith('pb_')) return 'pentest';
+  if (name.startsWith('rce_')) return 'rce';
+  return '';
+}
+
+/* The drawer opens when the model reaches for a pane tool. This is the fix
+ * for "I told it to do something with pb but the pentest browser is nowhere
+ * to be seen": the pane was running in the background and the operator had
+ * no way to know. */
+function openPaneForTool(name) {
+  const pane = paneForTool(name);
+  if (!pane) return;
+  P.openWorkbench(pane);
+  P.markSeen(pane);
+  // The snapshot is what paints a pane that has never been opened: the
+  // journal, the URL, the picture. It is cheap — neither snapshot touches
+  // Playwright or a socket.
+  conn.send({ op: pane, session: state.active });
+}
+
+/* The tool's meta is the engine telling the pane what to do with the result.
+ * `pentest_pane.action` is `show` (a page was opened or acted on), `refresh`
+ * (a read call) or `hide` (`pb_close`); `rce_pane` is the same shape. */
+function applyPaneMeta(name, meta) {
+  if (!meta) return;
+  const pb = meta.pentest_pane;
+  if (pb) {
+    const action = pb.action || 'show';
+    if (action === 'hide') {
+      P.closeWorkbench();
+    } else if (action === 'show') {
+      P.openWorkbench('pentest');
+      P.markSeen('pentest');
+      if (pb.url) P.getPaneEl('pb-url').value = pb.url;
+      if (pb.shot) P.setShot(pb.shot);
+    }
+    return;
+  }
+  const rce = meta.rce_pane;
+  if (rce) {
+    const action = rce.action || 'show';
+    if (action === 'show') {
+      P.openWorkbench('rce');
+      P.markSeen('rce');
+    }
+  }
 }
 
 /* ── permissions ────────────────────────────────────────────────────────── */
@@ -446,6 +540,43 @@ function handleCommandResult(msg) {
           : 'skills: (none installed)',
       });
       break;
+    case 'pentest':
+      // The snapshot for a pane that is opening, or the answer to
+      // `/pentest-browser`. It paints the pane; the drawer opens only if it
+      // is closed — a snapshot arriving while the operator is on the RCE tab
+      // must not yank them back to the browser.
+      if (!P.isOpen()) P.openWorkbench('pentest');
+      P.markSeen('pentest');
+      P.renderPentest(res);
+      break;
+    case 'pentest_acted':
+      // An operator click landed. The picture is the input device, so the
+      // answer carries the fresh shot; the journal event arrives on its own
+      // through `pentest_event`.
+      if (res.shot) P.setShot(res.shot);
+      break;
+    case 'pentest_closed':
+      P.closeWorkbench();
+      break;
+    case 'rce':
+      if (!P.isOpen()) P.openWorkbench('rce');
+      P.markSeen('rce');
+      P.renderRce(res);
+      break;
+    case 'rce_ran':
+      // The output is already in the journal through `rce_event`; the answer
+      // is only here so a failure the journal did not record is not silent.
+      if (!res.ok) {
+        R.appendMessage({ role: 'sys', text: res.error || 'rce failed',
+          level: 'warn' });
+      }
+      break;
+    case 'rce_selected':
+      conn.send({ op: 'rce', session: state.active });
+      break;
+    case 'rce_closed':
+      conn.send({ op: 'rce', session: state.active });
+      break;
     case 'compact_pending':
       break;
     default:
@@ -504,6 +635,13 @@ function renderHelp(groups) {
 }
 
 function renderModes(res) {
+  // The panel is open: fill it with buttons. The transcript line is the
+  // fallback for a `/mode` typed at the prompt, where there is no panel to
+  // paint into and the operator is reading the transcript.
+  if (!el['mode-panel'].hidden) {
+    R.renderModeList(res.modes, res.current);
+    return;
+  }
   const lines = ['AGENT MODE', ''];
   for (const [name, spec] of Object.entries(res.modes)) {
     const mark = name === res.current ? '◉' : '○';
@@ -755,6 +893,42 @@ function runCommand(cmd) {
   conn.send({ op: 'command', text: cmd, session: state.active });
 }
 
+/* ── the stop button ────────────────────────────────────────────────────── */
+
+/* Stop is Ctrl+C. The engine's `cancel` op is the same one the TUI's Ctrl+C
+ * sends: it sets the session's cancelled flag, cancels the turn task and
+ * stops a running hunt. The button and the key are one function so they can
+ * never drift apart. */
+function stopTurn() {
+  if (!state.busy) return;
+  conn.send({ op: 'cancel', session: state.active });
+  noteActivity('stopping…', 'err');
+}
+
+/* ── the mode picker ────────────────────────────────────────────────────── */
+
+/* The chip opens a panel of modes rather than printing a list into the
+ * transcript. The list is the engine's answer to `/mode` with no argument —
+ * which modes exist and what each one does is a fact only the engine has —
+ * and each row is a click that sends the same `/mode <name>` the operator
+ * would have typed. */
+function toggleModePanel(force) {
+  const panel = el['mode-panel'];
+  const show = force !== undefined ? force : panel.hidden;
+  panel.hidden = !show;
+  if (show) {
+    // Paint what the snapshot already knows, then ask for the live list. The
+    // panel is never empty while it waits.
+    R.renderModeList(state.modes || {}, state.mode);
+    conn.send({ op: 'command', text: '/mode', session: state.active });
+  }
+}
+
+function setMode(name) {
+  conn.send({ op: 'mode', mode: name, session: state.active });
+  toggleModePanel(false);
+}
+
 /* ── the theme panel ────────────────────────────────────────────────────── */
 
 function toggleThemePanel(force) {
@@ -914,9 +1088,30 @@ window.__zim = {
   },
   setTheme,
   setModel,
+  setMode,
   pickSource,
   switchSource,
   runCommand,
+  // The workbench. The pane's own buttons and the picture's click handler
+  // call back through here, so the socket stays in one place.
+  pentestAct(payload) {
+    conn.send({ op: 'pentest_act', session: state.active, ...payload });
+  },
+  pentestGoto(url) {
+    conn.send({ op: 'pentest_act', action: 'goto', url, session: state.active });
+  },
+  pentestClose() {
+    conn.send({ op: 'pentest_close', session: state.active });
+  },
+  rceExec(command) {
+    conn.send({ op: 'rce_exec', command, session: state.active });
+  },
+  rceSelect(sessionId) {
+    conn.send({ op: 'rce_select', session_id: sessionId, session: state.active });
+  },
+  rceClose(sessionId) {
+    conn.send({ op: 'rce_close', session_id: sessionId, session: state.active });
+  },
 };
 
 /* ── boot ───────────────────────────────────────────────────────────────── */
@@ -931,7 +1126,8 @@ function wire() {
   });
   el.input.addEventListener('input', R.autoGrow);
 
-  el['btn-cancel'].onclick = () => conn.send({ op: 'cancel', session: state.active });
+  el['btn-cancel'].onclick = stopTurn;
+  el['btn-stop'].onclick = stopTurn;
   el['btn-clear'].onclick = () => conn.send({ op: 'command', text: '/clear', session: state.active });
   el['btn-compact'].onclick = () => conn.send({ op: 'compact', session: state.active });
   el['btn-new-session'].onclick = () => conn.send({ op: 'new_session' });
@@ -948,10 +1144,57 @@ function wire() {
 
   el['btn-rain'].onclick = toggleRain;
 
-  el['chip-mode'].onclick = () => runCommand('/mode');
+  el['chip-mode'].onclick = () => toggleModePanel();
   el['chip-source'].onclick = () => toggleSourcePanel();
   el['chip-model'].onclick = () => toggleModelPanel();
   el['chip-effort'].onclick = () => runCommand('/effort');
+
+  el['mode-close'].onclick = () => toggleModePanel(false);
+
+  // The workbench: the drawer, its two tabs, and the controls inside each.
+  // Opening it asks for a fresh snapshot: the one in `state` was taken when
+  // the tab connected, and a browser the model has driven since then is not
+  // the browser that snapshot describes.
+  P.getPaneEl('btn-workbench').onclick = () => {
+    P.toggleWorkbench();
+    if (P.isOpen()) {
+      conn.send({ op: 'pentest', session: state.active });
+      conn.send({ op: 'rce', session: state.active });
+    }
+  };
+  P.getPaneEl('wb-close').onclick = () => P.closeWorkbench();
+  P.getPaneEl('wb-tab-pentest').onclick = () => {
+    P.showPane('pentest');
+    P.markSeen('pentest');
+    conn.send({ op: 'pentest', session: state.active });
+  };
+  P.getPaneEl('wb-tab-rce').onclick = () => {
+    P.showPane('rce');
+    P.markSeen('rce');
+    conn.send({ op: 'rce', session: state.active });
+  };
+
+  P.getPaneEl('pb-go').onclick = () => {
+    const url = P.getPaneEl('pb-url').value.trim();
+    if (url) window.__zim.pentestGoto(url);
+  };
+  P.getPaneEl('pb-url').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') P.getPaneEl('pb-go').click();
+  });
+  P.getPaneEl('pb-reload').onclick = () => window.__zim.pentestAct({ action: 'reload' });
+  P.getPaneEl('pb-close').onclick = () => window.__zim.pentestClose();
+  // The picture is the input device: a click on it is a click on the page.
+  P.getPaneEl('pb-img').addEventListener('click', (ev) => P.shotClick(ev));
+
+  P.getPaneEl('rce-run').onclick = () => {
+    const command = P.getPaneEl('rce-cmd').value.trim();
+    if (!command) return;
+    P.getPaneEl('rce-cmd').value = '';
+    window.__zim.rceExec(command);
+  };
+  P.getPaneEl('rce-cmd').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') P.getPaneEl('rce-run').click();
+  });
 
   el['source-close'].onclick = () => toggleSourcePanel(false);
   el['source-key-save'].onclick = () => saveSourceKey();
@@ -987,10 +1230,20 @@ function wire() {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
       ev.preventDefault();
       openPalette();
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'c') {
+      // Ctrl+C is stop, the same as the TUI. It only fires when there is a
+      // turn to stop and the operator is not selecting text — a copy that
+      // silently killed a turn would be the worst kind of surprise.
+      const selecting = String(window.getSelection() || '').length > 0;
+      if (state.busy && !selecting) {
+        ev.preventDefault();
+        stopTurn();
+      }
     } else if (ev.key === 'Escape') {
       if (!el['theme-panel'].hidden) toggleThemePanel(false);
       if (!el['model-panel'].hidden) toggleModelPanel(false);
       if (!el['source-panel'].hidden) toggleSourcePanel(false);
+      if (!el['mode-panel'].hidden) toggleModePanel(false);
       if (!el['palette'].hidden) R.closePalette();
     }
   });
@@ -1012,6 +1265,11 @@ function wire() {
     if (!source.hidden && !source.contains(ev.target)
         && !el['chip-source'].contains(ev.target)) {
       toggleSourcePanel(false);
+    }
+    const mode = el['mode-panel'];
+    if (!mode.hidden && !mode.contains(ev.target)
+        && !el['chip-mode'].contains(ev.target)) {
+      toggleModePanel(false);
     }
   });
 }
