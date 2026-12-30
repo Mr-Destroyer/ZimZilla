@@ -119,6 +119,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-update", action="store_true",
                         help="skip the launch-time check for new commits on the upstream")
     parser.add_argument("--list-models", action="store_true", help="list known models and exit")
+    parser.add_argument("--web", action="store_true",
+                        help="serve the harness as a web app instead of the TUI "
+                             "(opens a browser; the same engine, a different front-end)")
+    parser.add_argument("--port", type=int, default=None, metavar="N",
+                        help="port for --web (default: the first free one from 8765)")
+    parser.add_argument("--host", default="127.0.0.1", metavar="ADDR",
+                        help="address for --web to bind (default: 127.0.0.1; "
+                             "0.0.0.0 exposes it on the LAN, token still required)")
+    parser.add_argument("--no-open", action="store_true",
+                        help="with --web, do not open a browser")
     parser.add_argument("--panes", action="store_true",
                         help="start in a tmux session where ctrl+b h / ctrl+b v open "
                              "another ZimZilla pane, and the panes' agents can message each other")
@@ -457,6 +467,20 @@ def main(argv: list[str] | None = None) -> int:
             if launcher is not None:
                 os.execv(launcher, [launcher, *raw_argv])
             os.execv(sys.executable, [sys.executable, "-m", "zimzilla", *raw_argv])
+
+    # --web: the same engine, a different front-end. It runs before the TUI is
+    # imported at all — the aiohttp server owns the process, and there is no
+    # terminal to hand over. The config is already resolved (route, key, mode,
+    # scope, theme), so the web session starts exactly where the TUI would.
+    if args.web:
+        from .web import server as web_server
+
+        return web_server.run(
+            cfg,
+            host=args.host,
+            port=args.port,
+            open_browser=not args.no_open,
+        )
 
     from .ui.app import ZimZillaApp
     from .termcolors import detect_colors

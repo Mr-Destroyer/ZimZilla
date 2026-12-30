@@ -56,6 +56,13 @@ pypresence>=4.6
 # ffplay; /voice off and --no-voice disable it.
 edge-tts>=7.0
 
+# The web front-end (zimzilla --web). aiohttp is the server: one process, one
+# event loop, one WebSocket per tab. It arrives transitively with edge-tts
+# today, which is why it is listed explicitly — a dependency the harness
+# imports directly is one an upstream release can take away without anything
+# here noticing until import time.
+aiohttp>=3.9
+
 # The visual browser (/see, browse, watch_video). Playwright drives a real
 # Chromium so a page's JavaScript has run before it is read; the browser binary
 # itself is installed separately (`python -m playwright install chromium`), and

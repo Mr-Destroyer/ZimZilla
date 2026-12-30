@@ -1,0 +1,130 @@
+/* theme.css — the palette, as CSS custom properties.
+ *
+ * Every colour in the interface comes from these variables, and the variables
+ * come from the same `Palette` the TUI uses (zimzilla/theme.py). Switching
+ * theme in the browser is one `document.documentElement.style.setProperty`
+ * per variable — no reload, no re-render, and the TUI and the web agree on
+ * what "amber" means because they read the same source.
+ */
+
+:root {
+  --bg: #000000;
+  --primary: #00ff41;
+  --dim: #0b6e2a;
+  --accent: #00ffaa;
+  --red: #ff2d2d;
+  --amber: #ffb000;
+  --glow: #00ff41;
+
+  /* Derived surfaces. Kept as variables so a theme switch moves the whole
+     interface, not just the text. */
+  --surface: color-mix(in srgb, var(--primary) 4%, var(--bg));
+  --surface-2: color-mix(in srgb, var(--primary) 7%, var(--bg));
+  --line: color-mix(in srgb, var(--primary) 18%, transparent);
+  --line-soft: color-mix(in srgb, var(--primary) 9%, transparent);
+  --text: color-mix(in srgb, var(--primary) 92%, white);
+  --text-dim: color-mix(in srgb, var(--primary) 45%, transparent);
+  --text-faint: color-mix(in srgb, var(--primary) 22%, transparent);
+
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo,
+          Consolas, "Liberation Mono", monospace;
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  --r-sm: 4px;
+  --r-md: 8px;
+  --r-lg: 14px;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: #fff;
+}
+
+/* Scrollbars — thin, themed, and only visible when there is something to
+   scroll. A permanent scrollbar on a dark interface is a bright stripe. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 4px;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--dim); }
+
+button, input, textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button { cursor: pointer; }
+
+.dim { color: var(--text-dim); }
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* ── the ambient layers ─────────────────────────────────────────────────── */
+
+#rain {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.16;
+  transition: opacity 0.6s var(--ease-out);
+}
+#rain.off { opacity: 0; }
+
+.vignette {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at 50% 40%,
+    transparent 35%,
+    color-mix(in srgb, var(--bg) 75%, transparent) 100%
+  );
+}
+
+.scanlines {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0.35;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 2px,
+    color-mix(in srgb, var(--bg) 60%, transparent) 3px,
+    transparent 4px
+  );
+  mix-blend-mode: multiply;
+}

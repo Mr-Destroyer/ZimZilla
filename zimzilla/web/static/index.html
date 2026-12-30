@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="green">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>ZIMZILLA — AI harness</title>
+<link rel="stylesheet" href="/static/css/theme.css">
+<link rel="stylesheet" href="/static/css/layout.css">
+<link rel="stylesheet" href="/static/css/anim.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000'/%3E%3Cpath d='M6 7h20v4l-13 10h13v4H6v-4l13-10H6z' fill='%2300ff41'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<!-- ── the boot sequence: a full-screen overlay that plays once ─────────── -->
+<div id="boot" aria-hidden="true">
+  <div class="boot-grid"></div>
+  <div class="boot-scan"></div>
+  <div class="boot-core">
+    <div class="boot-ring r1"></div>
+    <div class="boot-ring r2"></div>
+    <div class="boot-ring r3"></div>
+    <div class="boot-mark" id="boot-mark">
+      <span>Z</span><span>I</span><span>M</span><span>Z</span><span>I</span><span>L</span><span>L</span><span>A</span>
+    </div>
+    <div class="boot-sub" id="boot-sub">INITIALISING HARNESS</div>
+    <div class="boot-bar"><i id="boot-bar-fill"></i></div>
+    <div class="boot-log" id="boot-log"></div>
+  </div>
+</div>
+
+<!-- ── the app ──────────────────────────────────────────────────────────── -->
+<div id="app" class="app">
+
+  <!-- top bar -->
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M6 7h20v4l-13 10h13v4H6v-4l13-10H6z"/>
+      </svg>
+      <span class="brand-name">ZIMZILLA</span>
+      <span class="brand-ver" id="brand-ver"></span>
+    </div>
+
+    <nav class="sessions" id="sessions" aria-label="sessions"></nav>
+
+    <div class="topbar-right">
+      <button class="chip" id="chip-mode" title="agent mode">
+        <span class="chip-dot"></span><span id="chip-mode-label">AUTO</span>
+      </button>
+      <button class="chip" id="chip-model" title="model">
+        <span id="chip-model-label">—</span>
+      </button>
+      <button class="chip" id="chip-effort" title="reasoning effort">
+        <span id="chip-effort-label">effort —</span>
+      </button>
+      <button class="icon-btn" id="btn-theme" title="theme" aria-label="theme">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z"/></svg>
+      </button>
+      <button class="icon-btn" id="btn-rain" title="matrix rain" aria-label="rain">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M9 4v16M14 4v16M19 4v16"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- the three-column body -->
+  <main class="body">
+
+    <!-- left rail: telemetry -->
+    <aside class="rail rail-left" id="rail-left">
+      <section class="panel gauge-panel">
+        <h2 class="panel-title">CONTEXT</h2>
+        <div class="gauge">
+          <svg viewBox="0 0 120 120" class="gauge-svg">
+            <circle class="gauge-track" cx="60" cy="60" r="50"/>
+            <circle class="gauge-fill" id="gauge-fill" cx="60" cy="60" r="50"/>
+          </svg>
+          <div class="gauge-read">
+            <span class="gauge-pct" id="gauge-pct">0</span><span class="gauge-unit">%</span>
+          </div>
+        </div>
+        <div class="gauge-meta">
+          <span id="gauge-used">0</span>
+          <span class="dim">/</span>
+          <span id="gauge-window">—</span>
+        </div>
+      </section>
+
+      <section class="panel stats-panel">
+        <h2 class="panel-title">TELEMETRY</h2>
+        <dl class="stats">
+          <div><dt>turns</dt><dd id="stat-turns">0</dd></div>
+          <div><dt>in</dt><dd id="stat-in">0</dd></div>
+          <div><dt>out</dt><dd id="stat-out">0</dd></div>
+          <div><dt>cost</dt><dd id="stat-cost">$0.0000</dd></div>
+        </dl>
+      </section>
+
+      <section class="panel todos-panel">
+        <h2 class="panel-title">TODOS</h2>
+        <ul class="todos" id="todos"><li class="empty">—</li></ul>
+      </section>
+
+      <section class="panel scope-panel">
+        <h2 class="panel-title">SCOPE</h2>
+        <div class="scope-row"><span class="dim">guard</span><span id="scope-guard">—</span></div>
+        <div class="scope-row"><span class="dim">workdir</span><span id="scope-workdir" class="ellipsis">—</span></div>
+        <div class="scope-row"><span class="dim">source</span><span id="scope-source">—</span></div>
+      </section>
+    </aside>
+
+    <!-- centre: the transcript -->
+    <section class="stage">
+      <div class="stage-head">
+        <div class="stage-title">
+          <span class="pulse-dot" id="pulse-dot"></span>
+          <span id="stage-state">IDLE</span>
+        </div>
+        <div class="stage-actions">
+          <button class="ghost-btn" id="btn-clear" title="clear transcript">clear</button>
+          <button class="ghost-btn" id="btn-compact" title="compact history">compact</button>
+          <button class="ghost-btn danger" id="btn-cancel" title="cancel turn" hidden>cancel</button>
+        </div>
+      </div>
+
+      <div class="transcript" id="transcript" role="log" aria-live="polite"></div>
+
+      <div class="composer">
+        <div class="composer-glow"></div>
+        <textarea id="input" rows="1" spellcheck="false" autocomplete="off"
+          placeholder="message ZimZilla…   / commands · Enter to send · Shift+Enter for a newline"></textarea>
+        <button class="send-btn" id="btn-send" aria-label="send">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h14M12 5l7 7-7 7"/></svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- right rail: sessions + activity -->
+    <aside class="rail rail-right" id="rail-right">
+      <section class="panel sessions-panel">
+        <h2 class="panel-title">SESSIONS</h2>
+        <ul class="session-list" id="session-list"></ul>
+        <button class="ghost-btn wide" id="btn-new-session">+ new session</button>
+      </section>
+
+      <section class="panel activity-panel">
+        <h2 class="panel-title">ACTIVITY</h2>
+        <ul class="activity" id="activity"><li class="empty">—</li></ul>
+      </section>
+    </aside>
+  </main>
+</div>
+
+<!-- ── the theme picker ─────────────────────────────────────────────────── -->
+<div id="theme-panel" class="theme-panel" hidden>
+  <div class="theme-panel-head">
+    <span>THEME</span>
+    <button class="icon-btn small" id="theme-close" aria-label="close">×</button>
+  </div>
+  <div class="theme-grid" id="theme-grid"></div>
+  <div class="theme-custom">
+    <input id="theme-custom-input" type="text" placeholder="any colour — purple, #a020f0, rgb(0,255,200)" spellcheck="false">
+    <button class="ghost-btn" id="theme-custom-apply">apply</button>
+  </div>
+</div>
+
+<!-- ── the permission modal ─────────────────────────────────────────────── -->
+<div id="perm-modal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <span class="modal-kicker">PERMISSION REQUIRED</span>
+      <span class="modal-tool" id="perm-tool">—</span>
+    </div>
+    <div class="modal-radius" id="perm-radius"></div>
+    <pre class="modal-body" id="perm-body"></pre>
+    <div class="modal-actions">
+      <button class="ghost-btn" id="perm-no">deny</button>
+      <button class="ghost-btn" id="perm-always">always</button>
+      <button class="primary-btn" id="perm-yes">allow</button>
+    </div>
+  </div>
+</div>
+
+<!-- ── the command palette ──────────────────────────────────────────────── -->
+<div id="palette" class="modal" hidden>
+  <div class="modal-card palette-card">
+    <input id="palette-input" type="text" placeholder="type a command…" spellcheck="false" autocomplete="off">
+    <ul class="palette-list" id="palette-list"></ul>
+  </div>
+</div>
+
+<canvas id="rain" aria-hidden="true"></canvas>
+<div class="vignette" aria-hidden="true"></div>
+<div class="scanlines" aria-hidden="true"></div>
+
+<script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

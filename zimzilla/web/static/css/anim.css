@@ -1,0 +1,202 @@
+/* anim.css — the boot sequence, the keyframes, and the reduced-motion escape.
+ *
+ * Everything here is `transform` and `opacity` only. Those two are the only
+ * properties a browser can animate on the compositor without a layout pass, so
+ * a page full of them still holds 60 fps while a turn is streaming text into
+ * the transcript. Anything that would animate `width`, `height`, `top` or
+ * `left` is done with a transform instead — the boot bar is a scaleX, the
+ * gauge is a stroke-dashoffset (which is a paint, not a layout).
+ */
+
+/* ── the boot overlay ───────────────────────────────────────────────────── */
+
+#boot {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  overflow: hidden;
+}
+#boot.done {
+  pointer-events: none;
+  animation: boot-out 0.7s var(--ease-in-out) forwards;
+}
+
+.boot-grid {
+  position: absolute;
+  inset: -50%;
+  background-image:
+    linear-gradient(var(--line-soft) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
+  background-size: 48px 48px;
+  opacity: 0.5;
+  transform: perspective(600px) rotateX(62deg) translateZ(-120px);
+  animation: grid-drift 14s linear infinite;
+}
+
+.boot-scan {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--glow) 12%, transparent) 48%,
+    color-mix(in srgb, var(--glow) 22%, transparent) 50%,
+    color-mix(in srgb, var(--glow) 12%, transparent) 52%,
+    transparent 100%
+  );
+  transform: translateY(-100%);
+  animation: scan-sweep 2.4s var(--ease-in-out) infinite;
+  pointer-events: none;
+}
+
+.boot-core {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  z-index: 1;
+}
+
+.boot-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.boot-ring.r1 {
+  width: 260px;
+  height: 260px;
+  border-top-color: var(--primary);
+  animation: spin 3.4s linear infinite;
+}
+.boot-ring.r2 {
+  width: 340px;
+  height: 340px;
+  border-right-color: var(--accent);
+  border-style: dashed;
+  animation: spin 6s linear infinite reverse;
+}
+.boot-ring.r3 {
+  width: 430px;
+  height: 430px;
+  border-bottom-color: var(--dim);
+  animation: spin 9s linear infinite;
+}
+
+.boot-mark {
+  display: flex;
+  gap: 0.06em;
+  font-size: clamp(34px, 7vw, 68px);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--primary);
+  text-shadow: 0 0 30px var(--glow), 0 0 70px color-mix(in srgb, var(--glow) 40%, transparent);
+}
+.boot-mark span {
+  display: inline-block;
+  opacity: 0;
+  transform: translateY(18px) scale(0.8);
+}
+
+.boot-sub {
+  font-size: 10px;
+  letter-spacing: 0.42em;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.boot-bar {
+  width: min(340px, 60vw);
+  height: 2px;
+  background: var(--line-soft);
+  overflow: hidden;
+}
+.boot-bar i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--primary);
+  box-shadow: 0 0 12px var(--glow);
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+.boot-log {
+  width: min(340px, 60vw);
+  min-height: 54px;
+  font-size: 10px;
+  line-height: 1.7;
+  color: var(--text-faint);
+  letter-spacing: 0.06em;
+}
+.boot-log div { opacity: 0; animation: log-in 0.3s var(--ease-out) forwards; }
+.boot-log .ok { color: var(--accent); }
+
+/* ── keyframes ──────────────────────────────────────────────────────────── */
+
+@keyframes boot-out {
+  to { opacity: 0; transform: scale(1.06); visibility: hidden; }
+}
+@keyframes grid-drift {
+  to { background-position: 0 48px, 48px 0; }
+}
+@keyframes scan-sweep {
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(100%); }
+}
+@keyframes spin {
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@keyframes log-in {
+  to { opacity: 1; }
+}
+@keyframes msg-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(-8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+@keyframes blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+@keyframes flash {
+  0% { background: color-mix(in srgb, var(--glow) 22%, transparent); }
+  100% { background: transparent; }
+}
+
+.flash { animation: flash 0.6s var(--ease-out); }
+
+/* ── reduced motion ─────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  #rain { display: none; }
+  .boot-ring, .boot-scan, .boot-grid { display: none; }
+}
