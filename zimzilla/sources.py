@@ -947,7 +947,22 @@ def models_for(base_url: str) -> tuple[str, ...] | None:
     of None and ``/model`` offers this provider's surface rather than whatever
     Logfare happens to serve.
     """
-    key = active_key(base_url)
+    return models_for_key(active_key(base_url), base_url)
+
+
+def models_for_key(key: str | None, base_url: str = "") -> tuple[str, ...] | None:
+    """The model list for *key*, whether or not it is the active source.
+
+    ``models_for`` answers for the endpoint a session is pointed at; this
+    answers for any source, which is what a picker needs: the operator picks
+    an upstream and then picks a model from *that* upstream's list, before a
+    turn has ever been sent to it.
+
+    Never fetches — it reads the module's cache and falls back to the declared
+    list, exactly as ``models_for`` does. A cold cache is ``None`` for the
+    sources that have no declared fallback, and the caller warms it with
+    :func:`fetch_models_for_key`.
+    """
     if key is None:
         # A direct OpenAI-compatible endpoint is not a Source — it has no port,
         # profile or service — but if it was probed, its own ids are the right
@@ -2516,3 +2531,461 @@ def restart_proxy(src: Source, timeout: float = 180.0) -> tuple[bool, str]:
     if not src.service.is_file():
         return False, f"no service manager at {src.service}"
     return _run_service(src, "restart", timeout)
+
+
+# ---------------------------------------------------------------------------
+# headless switching — the TUI's /zim-* commands, as data
+# ---------------------------------------------------------------------------
+#
+# Everything above this line is the plumbing a switch needs. What was missing
+# is the switch itself as a *function*: the TUI's `/zim-<source>` commands do
+# the work inline against widgets, so the only way to change upstream was to
+# type a command into a terminal. The web front-end has no terminal, and a
+# browser that can show a session but not move it to another upstream is a
+# viewer, not a harness.
+#
+# So the switch lives here, once, and both front-ends call it. The rules are
+# the TUI's rules — the same credential lookup, the same default model, the
+# same "no key, here is the command that sets one" — because two
+# implementations of "which model do we land on" is how the terminal and the
+# browser start disagreeing about what is live.
+
+#: Human names for every source, in one place.
+#:
+#: ``discover()`` carries a label for the sources it can find on this machine,
+#: but a hosted gateway has no files to discover and a source with no key yet
+#: is not in ``discover()`` at all — and those are exactly the rows a picker
+#: has to name. So the table is explicit and total.
+SOURCE_LABELS: dict[str, str] = {
+    "openrouter": "OpenRouter",
+    "unorouter": "UnoRouter",
+    "unrestricted": "unrestricted.sh",
+    "respan": "Respan",
+    "numes": "Numes",
+    "crownllm": "CrowLLM",
+    "kenari": "Kenari",
+    "aihubmix": "AIHubMix",
+    "beatapi": "BeatAPI",
+    "tokenharbour": "TokenHarbour",
+    "moonmath": "Zro (MoonMath.ai)",
+    "coarena": "Coarena",
+    "iteracompute": "IteraCompute",
+    "infronai": "InfronAI",
+    "nvidia": "NVIDIA NIM",
+    "wandb": "wandb.ai inference",
+    "inferx": "InferX",
+    "inferbase": "Inferbase",
+    "gemini": "Google Gemini",
+    "dashpacket": "Packet.ai",
+    "sybil": "Sybil",
+    "nousai": "Nousai",
+    "prismrouter": "PrismRouter",
+    "agentrouter": "AgentRouter",
+    "deepai": "DeepAI Code",
+    "antseed": "AntSeed",
+}
+
+#: Which catalog function each source module exposes, and whether it needs the
+#: key passed in. The modules do not agree on a name — most have
+#: ``usable_free_models``, three have ``chat_models``, TokenHarbour has
+#: ``free_models`` — and a picker that guessed would show an empty list for
+#: every source that spelled it differently.
+_CATALOG_FN: dict[str, str] = {
+    "openrouter": "usable_free_models",
+    "unorouter": "usable_free_models",
+    "unrestricted": "usable_free_models",
+    "respan": "usable_free_models",
+    "numes": "usable_free_models",
+    "crownllm": "usable_free_models",
+    "kenari": "usable_free_models",
+    "aihubmix": "usable_free_models",
+    "beatapi": "usable_free_models",
+    "iteracompute": "usable_free_models",
+    "infronai": "usable_free_models",
+    "moonmath": "usable_free_models",
+    "coarena": "usable_free_models",
+    "nvidia": "chat_models",
+    "wandb": "chat_models",
+    "inferx": "chat_models",
+    "inferbase": "usable_free_models",
+    "gemini": "usable_free_models",
+    "dashpacket": "usable_free_models",
+    "sybil": "usable_free_models",
+    "nousai": "usable_free_models",
+    "prismrouter": "usable_free_models",
+    "agentrouter": "usable_free_models",
+    "deepai": "usable_free_models",
+    "tokenharbour": "free_models",
+    "antseed": "usable_free_models",
+}
+
+#: Sources whose catalog function takes no token argument at all.
+_NO_TOKEN_ARG: frozenset[str] = frozenset(
+    {"respan", "crownllm", "kenari", "antseed"})
+
+#: Sources whose catalog answers 401/403/404 without a credential, so there is
+#: nothing to list until a key exists. The rest are public and list keyless.
+_KEY_REQUIRED: frozenset[str] = frozenset(
+    {"gemini", "dashpacket", "sybil", "nousai", "prismrouter", "tokenharbour"})
+
+
+def source_label(key: str, found: dict | None = None) -> str:
+    """The human name for *key* — the discovered label, else the table's.
+
+    *found* is an already-computed ``discover()`` result, so a caller listing
+    every source does not walk the filesystem once per row.
+    """
+    if not key:
+        return "custom"
+    src = (found if found is not None else discover()).get(key)
+    if src is not None:
+        return src.label
+    return SOURCE_LABELS.get(key, key)
+
+
+def source_kind(key: str, found: dict | None = None) -> str:
+    """``hosted`` | ``direct`` | ``proxy`` | ``local`` — how *key* is reached.
+
+    A picker shows this because it is the difference between a route that
+    answers immediately and one that has to be started, and between a route
+    that needs a key and one that needs a buyer running.
+    """
+    if key == "antseed":
+        return "local"
+    src = (found if found is not None else discover()).get(key)
+    if src is not None:
+        return "direct" if src.is_direct_only else "proxy"
+    if key in DIRECT_ONLY:
+        return "direct"
+    return "hosted"
+
+
+def source_catalog(base_url: str = "") -> list[dict]:
+    """Every source this machine can switch to, as data, best first.
+
+    Ordered by :data:`LAUNCH_ORDER` — the same ranking a launch picks from — so
+    the list a picker shows and the route a launch opens on agree. Each row
+    carries what a picker needs and nothing that is a secret: the key, the
+    label, how it is reached, whether a credential is in force, whether it is
+    the live route, and the cached model list (``None`` when the cache is
+    cold — the picker warms it with :func:`fetch_models_for_key`).
+    """
+    active = active_key(base_url) if base_url else current_key()
+    found = discover()
+    keys = list(LAUNCH_ORDER)
+    for key in list(BUILTIN_KEYS) + list(found):
+        if key not in keys:
+            keys.append(key)
+    rows: list[dict] = []
+    for key in sorted(keys, key=rank):
+        if key in UNDER_CONSTRUCTION or key in RETIRED_SOURCES:
+            continue
+        models = models_for_key(key)
+        rows.append({
+            "key": key,
+            "label": source_label(key, found),
+            "kind": source_kind(key, found),
+            "has_key": _has_credential(key),
+            "active": key == active,
+            "models": list(models) if models else [],
+            "setup": setup_command(key),
+            "under_construction": UNDER_CONSTRUCTION.get(key),
+        })
+    return rows
+
+
+def fetch_catalog_for_key(key: str, timeout: float = 20.0):
+    """``(models, error)`` for *key* — the live catalog, as the module's Models.
+
+    Blocking: one network call. The caller runs it off the UI thread. The
+    per-source quirks live here rather than in each front-end — which route is
+    key-gated, which list is filtered to free ids, which module calls its
+    filter ``chat_models`` — so the terminal and the browser offer the same
+    list instead of two lists that drift.
+    """
+    key = (key or "").strip().lower()
+    mod = _credential_module(key)
+    if mod is None:
+        return None, f"no catalog for {key}"
+    fn_name = _CATALOG_FN.get(key)
+    if fn_name is None:
+        return None, f"no catalog for {key}"
+    fn = getattr(mod, fn_name, None)
+    if fn is None:
+        return None, f"{key} has no {fn_name}"
+    token = ""
+    if key not in _NO_TOKEN_ARG:
+        try:
+            creds = mod.load_credentials()
+        except Exception:  # noqa: BLE001 - a broken profile is "no key"
+            creds = None
+        token = creds[0] if creds else ""
+        if not token and key in _KEY_REQUIRED:
+            return None, (f"no key — set one with "
+                          f"{setup_command(key) or '/' + key + '-api-setup <key>'}")
+    try:
+        if key in _NO_TOKEN_ARG:
+            return fn(timeout=timeout)
+        if key == "numes":
+            return fn(token or None, timeout=timeout)
+        return fn(token, timeout=timeout)
+    except TypeError:
+        # A module whose signature takes no timeout, or no token: fall back to
+        # the plain call rather than reporting a signature mismatch as a
+        # catalog failure.
+        try:
+            return fn() if key in _NO_TOKEN_ARG else fn(token)
+        except Exception as e:  # noqa: BLE001
+            return None, f"{type(e).__name__}: {e}"
+    except Exception as e:  # noqa: BLE001 - a fetch failure is a message
+        return None, f"{type(e).__name__}: {e}"
+
+
+def fetch_models_for_key(key: str, timeout: float = 20.0
+                         ) -> tuple[list[str] | None, str]:
+    """The live model ids for *key*. ``(ids, error)``. Blocking."""
+    models, err = fetch_catalog_for_key(key, timeout=timeout)
+    if models is None:
+        return None, err
+    return [m.id for m in models], ""
+
+
+def _default_model_for(key: str, mod, token: str = "") -> str:
+    """A model id that is safe to land on for *key*, or ``""``.
+
+    Cache first, then the module's own default, then one bounded fetch — the
+    same order the TUI's switch uses, so a switch made from the browser and one
+    made from the terminal land on the same model. Never raises: a source whose
+    catalog cannot be read leaves the caller's model alone rather than
+    inventing a name.
+    """
+    cached = models_for_key(key)
+    if cached:
+        return cached[0]
+    if mod is not None and hasattr(mod, "default_free_model"):
+        fn = mod.default_free_model
+        try:
+            try:
+                got = fn(token) if token else fn()
+            except TypeError:
+                got = fn()
+            if got:
+                return str(got)
+        except Exception:  # noqa: BLE001 - a default is a nicety, not a need
+            pass
+    ids, _err = fetch_models_for_key(key, timeout=8.0)
+    if ids:
+        return ids[0]
+    return ""
+
+
+def _apply_source(cfg, key: str) -> tuple[str, str] | None:
+    """Aim *cfg* at *key*. Returns ``(origin, model)`` or ``None``.
+
+    The one place that knows how each source is reached, so a switch from the
+    browser and a switch from the terminal cannot disagree. Three shapes:
+
+    * a module with ``apply_to`` — every hosted gateway and the direct-only
+      sources that own their own route. The module sets the base URL, the
+      credential and any required headers;
+    * a declared route with no ``apply_to`` — InferX, Inferbase, Gemini and the
+      two local proxies. The route is in this module, the key is in the
+      profile, and the model is translated through the route's alias map;
+    * DeepAI Code, whose chat endpoint is not the base URL plus
+      ``/v1/chat/completions`` and whose credential is an ``api-key`` header
+      rather than a bearer.
+    """
+    mod = _credential_module(key)
+    # A header left over from the previous source would be sent to this one.
+    # AgentRouter is the reason this line exists: it refuses an unrecognised
+    # client before it looks at the credential, so a switch that kept the old
+    # headers would land on a route whose every turn is a 401 that reads like
+    # a bad key.
+    cfg.extra_headers = {}
+
+    if key == "deepai":
+        from . import deepcode as dc_mod
+        creds = dc_mod.load_credentials()
+        if creds is None:
+            return None
+        token, model, origin = creds
+        cfg.base_url = "https://api.deepai.org/deepai_code/chat/completions"
+        cfg.protocol = "openai"
+        cfg.auth_token = None
+        cfg.api_key = None
+        cfg.extra_headers = {
+            "api-key": token,
+            "X-DeepAI-Code-Theos": "7",
+            "X-DeepAI-Code-Instance": "00" * 16,
+            "X-DeepAI-Code-Machine": dc_mod.load_machine_id() or "",
+        }
+        if model:
+            cfg.model = model
+        return origin, model
+
+    if mod is not None and hasattr(mod, "apply_to"):
+        applied = mod.apply_to(cfg)
+        if applied is None:
+            return None
+        # Re-resolve rather than inheriting a pinned protocol from an endpoint
+        # the operator has since left.
+        cfg.protocol = "auto"
+        return applied
+
+    # No apply_to: the route is declared here and the key is in the profile.
+    src = discover().get(key)
+    route = direct_route(src) if src is not None else None
+    if route is None:
+        route = DECLARED_ROUTES.get(key)
+    if route is None:
+        return None
+    token = ""
+    model = ""
+    origin = ""
+    if src is not None:
+        profile = load_profile(src)
+        token = (profile.get("ANTHROPIC_AUTH_TOKEN")
+                 or profile.get("ANTHROPIC_API_KEY") or "")
+        model = profile.get("ANTHROPIC_MODEL") or src.model
+        origin = str(src.profile)
+    if not token and mod is not None:
+        try:
+            creds = mod.load_credentials()
+        except Exception:  # noqa: BLE001
+            creds = None
+        if creds:
+            token = creds[0]
+            model = creds[1] or model
+            origin = creds[2]
+    if not token:
+        return None
+    cfg.base_url = route.base_url
+    cfg.protocol = "openai"
+    cfg.auth_token = token
+    cfg.api_key = ""
+    cfg.extra_headers = dict(route.headers)
+    if model:
+        cfg.model = route.upstream_model(model)
+    return origin, model
+
+
+def switch_to(cfg, key: str) -> dict:
+    """Point *cfg* at *key*. Returns a result dict; never raises.
+
+    The headless twin of the TUI's ``/zim-<source>`` commands: the same route,
+    the same credential lookup, the same default model — without a widget to
+    write to. The caller gets a dict it can render however it likes, and the
+    one thing it must not do is treat a missing key as a failure: a source
+    with no credential is a source the operator can set up in one step, so the
+    answer says which command does it rather than just refusing.
+    """
+    key = (key or "").strip().lower()
+    if not key:
+        return {"ok": False, "error": "no source given"}
+    label = source_label(key)
+    if key in UNDER_CONSTRUCTION:
+        return {"ok": False, "key": key, "label": label,
+                "error": (f"{label} is under construction and cannot be "
+                          f"switched to — {UNDER_CONSTRUCTION[key]}")}
+    if key in RETIRED_SOURCES:
+        return {"ok": False, "key": key, "label": label,
+                "error": f"{label} has been retired"}
+    if (key not in BUILTIN_KEYS and key not in discover()
+            and key not in SOURCE_LABELS):
+        return {"ok": False, "key": key, "label": label,
+                "error": f"unknown source: {key}"}
+
+    if not _has_credential(key):
+        return {"ok": False, "key": key, "label": label, "needs_key": True,
+                "setup": setup_command(key),
+                "error": f"no {label} key found"}
+
+    mod = _credential_module(key)
+    token = ""
+    if mod is not None and key not in _NO_TOKEN_ARG:
+        try:
+            creds = mod.load_credentials()
+        except Exception:  # noqa: BLE001
+            creds = None
+        token = creds[0] if creds else ""
+
+    applied = _apply_source(cfg, key)
+    if applied is None:
+        if key == "antseed":
+            return {"ok": False, "key": key, "label": label,
+                    "error": ("the local AntSeed buyer is not running — "
+                              "start it with `antseed buyer start`")}
+        return {"ok": False, "key": key, "label": label,
+                "error": f"could not switch to {label} — no route or no key"}
+    origin, model = applied
+
+    # A source whose profile names no model must not inherit the previous
+    # provider's id: it is a name this upstream does not serve, and the first
+    # turn would 404 (or, worse, be silently rerouted to a model nobody chose).
+    if not model:
+        chosen = _default_model_for(key, mod, token)
+        if chosen:
+            cfg.model = chosen
+            model = chosen
+
+    set_current(key)
+    return {
+        "ok": True,
+        "key": key,
+        "label": label,
+        # `route` rather than `kind`: a command_result is dispatched on `kind`,
+        # and a switch that answered `kind: "hosted"` would be read as an
+        # unknown result type by the client.
+        "route": source_kind(key),
+        "origin": origin,
+        "model": cfg.display_model,
+        "model_id": cfg.model,
+        "endpoint": cfg.base_url,
+        "protocol": cfg.protocol,
+    }
+
+
+def save_key_for(key: str, token: str, model: str = "") -> dict:
+    """Store *token* as *key*'s credential. Returns a result dict.
+
+    The headless twin of ``/<key>-api-setup``: the same ``looks_like_key``
+    check, the same mode-600 profile, the same cache invalidation. The key is
+    never echoed back — the confirmation names the file and the last four
+    characters, which is enough to tell one key from another and not enough to
+    be one.
+    """
+    key = (key or "").strip().lower()
+    token = (token or "").strip()
+    label = source_label(key)
+    if not token:
+        return {"ok": False, "key": key, "label": label,
+                "error": "no key given"}
+    if key in NO_KEY_SOURCES:
+        return {"ok": False, "key": key, "label": label,
+                "error": f"{label} takes no credential — there is nothing to set"}
+    mod = _credential_module(key)
+    if mod is None or not hasattr(mod, "save_key"):
+        return {"ok": False, "key": key, "label": label,
+                "error": f"{label} has no key to save"}
+    check = getattr(mod, "looks_like_key", None)
+    if check is not None:
+        try:
+            if not check(token):
+                return {"ok": False, "key": key, "label": label,
+                        "error": ("that does not look like an API key — paste "
+                                  "just the key, not the whole `export` line")}
+        except Exception:  # noqa: BLE001 - a broken check is not a refusal
+            pass
+    try:
+        path = mod.save_key(token, model)
+    except OSError as e:
+        return {"ok": False, "key": key, "label": label,
+                "error": f"could not save the {label} key: {e}"}
+    clear = getattr(mod, "clear_cache", None)
+    if clear is not None:
+        try:
+            clear()
+        except Exception:  # noqa: BLE001
+            pass
+    return {"ok": True, "key": key, "label": label, "path": str(path),
+            "tail": token[-4:]}

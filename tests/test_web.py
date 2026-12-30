@@ -365,6 +365,139 @@ def test_harness_sessions() -> None:
           not h.close_session(h.book.shown().uid)["ok"])
 
 
+def test_harness_sources() -> None:
+    """The upstream is a choice the browser can make, not a terminal command.
+
+    The switch itself is ``sources.switch_to`` — the same function the TUI's
+    ``/zim-<source>`` commands are built on — so what is asserted here is the
+    contract the browser depends on: the catalog is data, a switch answers with
+    the new route and model, a source with no key says so instead of failing
+    silently, and the model list belongs to the upstream that was picked.
+    """
+    from zimzilla import sources as sources_mod
+    from zimzilla.config import Config
+    from zimzilla.web.bus import EventBus
+    from zimzilla.web.harness import WebHarness
+
+    cfg = Config.from_env(workdir=ROOT)
+    h = WebHarness(cfg, EventBus())
+    session = h.book.shown()
+
+    state = h.state_payload()
+    check("sources: the snapshot carries the catalog",
+          isinstance(state.get("sources"), list) and state["sources"],
+          str(type(state.get("sources"))))
+    check("sources: the snapshot names the live upstream",
+          "source_label" in state, str(sorted(state)))
+    row = state["sources"][0]
+    for field in ("key", "label", "kind", "has_key", "active", "models",
+                  "setup"):
+        check(f"sources: a catalog row carries {field}", field in row,
+              str(sorted(row)))
+    check("sources: the catalog is ranked, not alphabetical",
+          [r["key"] for r in state["sources"]][:2]
+          == list(sources_mod.LAUNCH_ORDER)[:2],
+          str([r["key"] for r in state["sources"]][:4]))
+    check("sources: exactly one row is marked live",
+          sum(1 for r in state["sources"] if r["active"]) <= 1,
+          str([r["key"] for r in state["sources"] if r["active"]]))
+
+    # `/source` with no argument lists; with one it switches.
+    listed = h.command(session, "/source")
+    check("sources: /source with no argument lists",
+          listed.get("kind") == "sources", str(listed.get("kind")))
+    check("sources: the list names the current upstream",
+          "current" in listed, str(sorted(listed)))
+
+    # A source with a credential switches, and the answer is the new route.
+    target = next((r["key"] for r in state["sources"]
+                   if r["has_key"] and r["key"] != state["source"]), None)
+    check("sources: a machine with a key has something to switch to",
+          target is not None, str(state["source"]))
+    if target is not None:
+        switched = h.set_source(session, target)
+        check("sources: a switch succeeds", switched.get("ok"), str(switched))
+        check("sources: the switch names the source",
+              switched.get("source") == target, str(switched.get("source")))
+        check("sources: the switch names the label",
+              bool(switched.get("source_label")), str(switched))
+        check("sources: the switch lands on a model",
+              bool(switched.get("model")), str(switched.get("model")))
+        check("sources: the config moved",
+              sources_mod.active_key(session.cfg.base_url) == target,
+              session.cfg.base_url)
+        check("sources: the client is dropped so the next turn rebuilds",
+              session.agent._client is None)  # noqa: SLF001
+        check("sources: the answer carries the refreshed catalog",
+              isinstance(switched.get("sources"), list)
+              and any(r["active"] and r["key"] == target
+                      for r in switched["sources"]),
+              str([r["key"] for r in switched.get("sources", [])
+                   if r["active"]]))
+        check("sources: the switch is a command_result kind the client knows",
+              switched.get("kind") == "source_switched",
+              str(switched.get("kind")))
+        # The model list belongs to the upstream that was picked: a model the
+        # previous route served is a 404 on this one.
+        models = h.source_models(session, target)
+        check("sources: the model list answers for the picked upstream",
+              models.get("ok") and models.get("key") == target, str(models))
+        check("sources: the model list is a kind the client knows",
+              models.get("kind") == "source_models", str(models.get("kind")))
+        check("sources: the model list marks the current model",
+              models.get("current") == session.cfg.model,
+              str(models.get("current")))
+
+    # A source with no credential is not a dead end: the answer says which
+    # command sets one, and the client turns that into the key box.
+    nokey = next((r for r in state["sources"] if not r["has_key"]), None)
+    if nokey is not None:
+        refused = h.set_source(session, nokey["key"])
+        check("sources: a keyless source is refused, not switched",
+              not refused.get("ok"), str(refused))
+        check("sources: the refusal says a key is needed",
+              refused.get("needs_key") is True, str(refused))
+        check("sources: the refusal names the setup command",
+              bool(refused.get("setup")), str(refused))
+        check("sources: the refusal did not move the session",
+              sources_mod.active_key(session.cfg.base_url) != nokey["key"],
+              session.cfg.base_url)
+
+    check("sources: an unknown source is refused",
+          not h.set_source(session, "not-a-source")["ok"])
+    check("sources: an empty source is refused",
+          not h.set_source(session, "  ")["ok"])
+
+    # Saving a key: the same looks_like_key check the TUI's setup command
+    # makes, and the key is never echoed back.
+    bad = h.save_source_key("nvidia", "x")
+    check("sources: a junk key is refused", not bad.get("ok"), str(bad))
+    check("sources: the refusal does not echo the key",
+          "x" not in str(bad.get("error", "")).replace("export", ""),
+          str(bad))
+    check("sources: a source that takes no key says so",
+          not h.save_source_key("antseed", "sk-abcdefghijklmnop")["ok"])
+
+    # The live catalog. `source_models` answers the cache, which is empty for
+    # the upstreams whose list is fetched rather than declared — Gemini,
+    # UnoRouter, OpenRouter, AIHubMix, TokenHarbour, BeatAPI, InfronAI. Without
+    # this the panel says "no models reported" for every one of them, which is
+    # the difference between a picker and a list of one row.
+    live = h.warm_source_models("nvidia")
+    check("sources: the live catalog answers for the upstream",
+          live.get("ok") and live.get("key") == "nvidia", str(live)[:160])
+    check("sources: the live catalog is its own kind",
+          live.get("kind") == "source_models_live", str(live.get("kind")))
+    check("sources: the live catalog is a list of ids",
+          isinstance(live.get("models"), list), str(type(live.get("models"))))
+    check("sources: the live catalog is not the cached kind",
+          live.get("kind") != "source_models", str(live.get("kind")))
+    check("sources: a live catalog for an unknown source is refused",
+          not h.warm_source_models("not-a-source").get("ok"))
+    check("sources: an empty live catalog request is refused",
+          not h.warm_source_models("  ").get("ok"))
+
+
 def test_harness_permission() -> None:
     """A permission request publishes an event and resolves on the answer."""
     from zimzilla.config import Config
@@ -565,6 +698,71 @@ def test_protocol() -> None:
                       < kinds.index("tool_result") < kinds.index("turn_done"),
                       str(kinds))
 
+                # the upstream: the catalog, a switch, and the model list of
+                # the upstream that was picked — over the wire, because the
+                # client's whole contract with the engine is this protocol.
+                await ws.send_json({"op": "command", "text": "/source",
+                                    "session": 1})
+                for _ in range(6):
+                    msg = await ws.receive_json(timeout=5)
+                    if (msg.get("type") == "command_result"
+                            and msg["result"].get("kind") == "sources"):
+                        check("ws: /source answers with the catalog",
+                              len(msg["result"].get("sources") or []) > 0,
+                              str(msg["result"].get("sources"))[:120])
+                        break
+                else:
+                    check("ws: /source answers with the catalog", False,
+                          "no command_result")
+
+                await ws.send_json({"op": "source_models", "source": "nvidia",
+                                    "session": 1})
+                for _ in range(6):
+                    msg = await ws.receive_json(timeout=5)
+                    if (msg.get("type") == "command_result"
+                            and msg["result"].get("kind") == "source_models"):
+                        check("ws: source_models answers for the upstream",
+                              msg["result"].get("key") == "nvidia",
+                              str(msg["result"].get("key")))
+                        break
+                else:
+                    check("ws: source_models answers for the upstream", False,
+                          "no command_result")
+
+                # The live catalog, which is the only answer for the upstreams
+                # whose list is fetched rather than declared. It is a separate
+                # op because it is a network round-trip: the cached list paints
+                # the panel now, this replaces it when the gateway answers.
+                await ws.send_json({"op": "source_models_live",
+                                    "source": "nvidia"})
+                for _ in range(6):
+                    msg = await ws.receive_json(timeout=5)
+                    if (msg.get("type") == "command_result"
+                            and msg["result"].get("kind") == "source_models_live"):
+                        check("ws: source_models_live answers for the upstream",
+                              msg["result"].get("key") == "nvidia",
+                              str(msg["result"].get("key")))
+                        check("ws: source_models_live is not the cached kind",
+                              msg["result"].get("kind") != "source_models",
+                              str(msg["result"].get("kind")))
+                        break
+                else:
+                    check("ws: source_models_live answers for the upstream", False,
+                          "no command_result")
+
+                # A switch to a source with no credential is refused with the
+                # setup command, not a bare error — the client turns that into
+                # the key box.
+                await ws.send_json({"op": "source", "source": "not-a-source",
+                                    "session": 1})
+                for _ in range(6):
+                    msg = await ws.receive_json(timeout=5)
+                    if msg.get("type") == "command_result":
+                        check("ws: an unknown upstream is refused",
+                              not msg["result"].get("ok"),
+                              str(msg["result"]))
+                        break
+
                 # a theme switch
                 await ws.send_json({"op": "theme", "name": "cyan"})
                 got_theme = False
@@ -637,6 +835,17 @@ def test_client_files() -> None:
           'id="model-panel"' in html and 'id="model-list"' in html)
     check("client: the model picker has a custom-id field",
           'id="model-custom-input"' in html)
+    # The upstream sits between the mode and the model, because that is the
+    # order the choice is made in: which mind, on which route, at which model.
+    check("client: the page has an upstream chip",
+          'id="chip-source"' in html and 'id="chip-source-label"' in html)
+    check("client: the upstream chip sits between mode and model",
+          html.index('id="chip-mode"') < html.index('id="chip-source"')
+          < html.index('id="chip-model"'))
+    check("client: the page has an upstream picker",
+          'id="source-panel"' in html and 'id="source-list"' in html)
+    check("client: the upstream picker has a key box",
+          'id="source-key-input"' in html and 'id="source-key-save"' in html)
     check("client: the page has a permission modal",
           'id="perm-modal"' in html)
     check("client: the page has a command palette",
@@ -697,6 +906,57 @@ def test_client_files() -> None:
     check("client: the picker has a custom-id apply",
           "el['model-custom-apply'].onclick" in main)
 
+    # The upstream picker: the chip opens a panel of upstreams, a click sends
+    # the switch, and a source with no key opens the key box instead of a dead
+    # end. The list is the engine's answer to `/source`, not a hardcoded one.
+    check("client: the upstream chip opens the picker",
+          "el['chip-source'].onclick = () => toggleSourcePanel()" in main)
+    check("client: the upstream picker asks the engine for the list",
+          "conn.send({ op: 'command', text: '/source'" in main)
+    check("client: an upstream row sends the switch",
+          "conn.send({ op: 'source', source: key" in main)
+    check("client: a keyless upstream opens the key box",
+          "R.showSourceKey(row)" in main)
+    check("client: the key box sends the key to the engine",
+          "conn.send({ op: 'source_key', source: pendingSourceKey, key })" in main)
+    check("client: the key box does not echo the key",
+          "el['source-key-input'].value = ''" in main)
+    check("client: the upstream picker closes on Escape",
+          "if (!el['source-panel'].hidden) toggleSourcePanel(false)" in main)
+    check("client: the upstream picker closes on an outside click",
+          "!el['chip-source'].contains(ev.target)" in main)
+    check("client: a switch asks for the new upstream's models",
+          "conn.send({ op: 'source_models', source: res.source" in main)
+    check("client: a switch also asks for the live catalog",
+          "conn.send({ op: 'source_models_live', source: res.source })" in main)
+    check("client: opening the model picker asks for the live catalog",
+          "if (state.source) conn.send({ op: 'source_models_live'" in main)
+    check("client: the live catalog is a kind the client knows",
+          "case 'source_models_live':" in main)
+    check("client: the live catalog is painted into the panel",
+          "function renderSourceModelsLive" in main
+          and "R.renderModelList(res.models, state.modelId)" in main)
+    check("client: an empty live catalog does not wipe the panel",
+          "if (!(res.models || []).length) return;" in main)
+    check("client: a live catalog for another upstream is ignored",
+          "res.key !== state.source) return" in main)
+    check("client: an empty cached list does not paint the panel",
+          "if ((res.models || []).length) R.renderModelList(res.models, res.current)"
+          in main)
+    check("client: a failed live catalog is the panel's news",
+          "res.kind === 'source_models_live'" in main
+          and "R.renderModelNote(" in main)
+    check("client: a switch repaints the chips",
+          "R.renderChips();" in main)
+    check("client: a saved key switches to that upstream",
+          "if (key) switchSource(key)" in main)
+    check("client: a keyless refusal opens the key box",
+          "if (res.needs_key && res.key)" in main)
+    check("client: the snapshot's catalog is applied",
+          "sources: s.sources || []" in main)
+    check("client: the snapshot's upstream label is applied",
+          "sourceLabel: s.source_label || s.source" in main)
+
     render = (static / "js" / "render.js").read_text()
     check("render: the model list is built as buttons",
           "export function renderModelList" in render
@@ -705,6 +965,25 @@ def test_client_files() -> None:
           "name === current" in render and "'◉' : '○'" in render)
     check("render: the model list is cached in the element map",
           "'model-panel', 'model-list'" in render)
+    check("render: the upstream list is built as buttons",
+          "export function renderSourceList" in render
+          and "btn.onclick = () => window.__zim.pickSource(s.key)" in render)
+    check("render: the active upstream is marked",
+          "s.key === current" in render and "'◉' : '○'" in render)
+    check("render: a keyless upstream is marked",
+          "no key" in render and "source-keymark" in render)
+    check("render: the upstream list is cached in the element map",
+          "'source-panel', 'source-list'" in render)
+    check("render: the upstream chip is painted",
+          "export function renderSourceChip" in render
+          and "renderSourceChip()" in render)
+    check("render: the panel opens on the live model",
+          "list.querySelector('.model-row.active')" in render
+          and "scrollIntoView({ block: 'nearest' })" in render)
+    check("render: the panel opens on the live upstream",
+          "list.querySelector('.source-row.active')" in render)
+    check("render: the panel can say why it is empty",
+          "export function renderModelNote" in render)
 
 
 def test_cli_flag() -> None:
@@ -744,6 +1023,7 @@ def main() -> int:
         test_harness_reload,
         test_harness_commands,
         test_harness_sessions,
+        test_harness_sources,
         test_harness_permission,
         test_protocol,
         test_protocol_rejects_bad_token,

@@ -67,10 +67,14 @@ export function cacheElements() {
     'stat-turns', 'stat-in', 'stat-out', 'stat-cost',
     'scope-guard', 'scope-workdir', 'scope-source',
     'chip-mode', 'chip-mode-label', 'chip-model', 'chip-model-label',
+    'chip-source', 'chip-source-label', 'chip-source-dot',
     'chip-effort', 'chip-effort-label', 'btn-theme', 'btn-rain',
     'theme-panel', 'theme-grid', 'theme-close', 'theme-custom-input',
     'theme-custom-apply', 'model-panel', 'model-list', 'model-close',
     'model-custom-input', 'model-custom-apply',
+    'source-panel', 'source-list', 'source-close', 'source-key',
+    'source-key-label', 'source-key-hint', 'source-key-input',
+    'source-key-save',
     'perm-modal', 'perm-tool', 'perm-radius',
     'perm-body', 'perm-yes', 'perm-no', 'perm-always',
     'palette', 'palette-input', 'palette-list',
@@ -371,7 +375,24 @@ export function renderChips() {
   el['scope-guard'].textContent = state.scopeArmed ? 'ARMED' : 'unarmed';
   el['scope-workdir'].textContent = state.workdir || '—';
   el['scope-workdir'].title = state.workdir || '';
-  el['scope-source'].textContent = state.source || '—';
+  el['scope-source'].textContent = state.sourceLabel || state.source || '—';
+  renderSourceChip();
+}
+
+/* The upstream chip: the name of the route the session is on, and a dot that
+ * says whether it has a credential. A source with no key is still a source you
+ * can pick — the click opens the key box — so the dot is the only thing that
+ * has to say "this one will ask you for something". */
+export function renderSourceChip() {
+  const chip = el['chip-source'];
+  if (!chip) return;
+  const label = state.sourceLabel || state.source || '—';
+  el['chip-source-label'].textContent = label;
+  chip.title = `upstream — ${label}`;
+  const row = (state.sources || []).find((s) => s.key === state.source);
+  const hasKey = row ? !!row.has_key : true;
+  chip.classList.toggle('ready', hasKey);
+  chip.classList.toggle('nokey', !hasKey);
 }
 
 export function renderStageState() {
@@ -446,6 +467,92 @@ export function renderModelList(models, current) {
     btn.onclick = () => window.__zim.setModel(name);
     list.appendChild(btn);
   }
+  // A gateway can serve hundreds of ids and the live one is rarely the first.
+  // Opening the panel at the top of a 456-row list means the operator has to
+  // hunt for the model they are actually on, so the active row is scrolled to
+  // — `nearest` keeps the list where it is when the row is already visible.
+  const on = list.querySelector('.model-row.active');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+}
+
+/* A one-line note in place of the model list — the panel's own way of saying
+ * "nothing to show, and here is why". The transcript is the wrong place for
+ * it: the operator is looking at the panel. */
+export function renderModelNote(text) {
+  const list = el['model-list'];
+  list.innerHTML = '';
+  const note = document.createElement('div');
+  note.className = 'model-empty';
+  note.textContent = text;
+  list.appendChild(note);
+}
+
+/* Whether the model panel is showing any models. A failed refresh asks this
+ * before replacing the list with an error: a gateway that timed out must not
+ * wipe a list that is already on screen. */
+export function modelListHasRows() {
+  return !!el['model-list'].querySelector('.model-row');
+}
+
+/* ── the upstream picker ────────────────────────────────────────────────── */
+
+/* One button per upstream this machine can switch to. The list is the engine's
+ * (`/source` with no argument), not a hardcoded one: which sources exist, which
+ * have a key and which is live are all facts only the engine has.
+ *
+ * A row with no key is not disabled — clicking it opens the key box under the
+ * list, because "I want to use this one" and "I have not set it up yet" are
+ * two steps of one intention, and a greyed-out row would make the operator go
+ * find a command instead. */
+export function renderSourceList(sources, current) {
+  const list = el['source-list'];
+  list.innerHTML = '';
+  if (!sources || !sources.length) {
+    const empty = document.createElement('div');
+    empty.className = 'model-empty';
+    empty.textContent = 'no upstreams available';
+    list.appendChild(empty);
+    return;
+  }
+  for (const s of sources) {
+    const active = s.key === current;
+    const btn = document.createElement('button');
+    btn.className = 'source-row' + (active ? ' active' : '')
+      + (s.has_key ? '' : ' nokey');
+    btn.type = 'button';
+    btn.dataset.source = s.key;
+    btn.title = s.has_key
+      ? `${s.label} — ${s.kind}`
+      : `${s.label} — no key yet${s.setup ? ' · ' + s.setup : ''}`;
+    btn.innerHTML = `<span class="source-mark">${active ? '◉' : '○'}</span>`
+      + `<span class="source-name">${esc(s.label)}</span>`
+      + (s.has_key ? '' : '<span class="source-keymark">no key</span>')
+      + `<span class="source-kind">${esc(s.kind)}</span>`;
+    btn.onclick = () => window.__zim.pickSource(s.key);
+    list.appendChild(btn);
+  }
+  // The live upstream is ranked wherever LAUNCH_ORDER puts it, which is not
+  // always the top: open the panel showing the row that is actually in force.
+  const on = list.querySelector('.source-row.active');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+}
+
+/* The key box under the list. Shown for a source with no credential, and
+ * hidden again the moment one is saved or another row is picked. */
+export function showSourceKey(source) {
+  const box = el['source-key'];
+  if (!source) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  el['source-key-label'].textContent = source.label || source.key;
+  el['source-key-hint'].textContent = source.setup || '';
+  el['source-key-input'].value = '';
+  el['source-key-input'].placeholder = source.setup
+    ? `paste the key — ${source.setup}`
+    : 'paste the API key';
+  el['source-key-input'].focus();
 }
 
 /* ── the permission modal ───────────────────────────────────────────────── */

@@ -299,6 +299,8 @@ function applyState(s) {
     workdir: s.workdir,
     endpoint: s.endpoint,
     source: s.source,
+    sourceLabel: s.source_label || s.source,
+    sources: s.sources || [],
     contextWindow: s.context_window,
     compactThreshold: s.compact_threshold,
     showThinking: s.show_thinking,
@@ -354,6 +356,27 @@ async function handlePermission(msg) {
 function handleCommandResult(msg) {
   const res = msg.result || {};
   if (!res.ok) {
+    // A source with no credential is not a dead end: the engine says which
+    // command sets one, and the picker turns that into the key box rather
+    // than a line of text the operator has to act on in a terminal.
+    if (res.needs_key && res.key) {
+      const row = (state.sources || []).find((s) => s.key === res.key)
+        || { key: res.key, label: res.label || res.key, setup: res.setup };
+      pendingSourceKey = res.key;
+      if (el['source-panel'].hidden) toggleSourcePanel(true);
+      R.showSourceKey(row);
+      return;
+    }
+    // A live catalog that could not be fetched is the panel's news, not the
+    // transcript's: the operator is looking at the panel, and an empty list
+    // with no reason reads as "this upstream serves nothing". Only when the
+    // panel is actually empty, though — a failed refresh must not wipe a list
+    // that is already on screen.
+    if (res.kind === 'source_models_live' && !el['model-panel'].hidden
+        && res.key === state.source && !R.modelListHasRows()) {
+      R.renderModelNote(res.error || 'could not list this upstream\'s models');
+      return;
+    }
     R.appendMessage({ role: 'sys', text: res.error || 'command failed',
       level: 'warn' });
     return;
@@ -367,6 +390,21 @@ function handleCommandResult(msg) {
       break;
     case 'models':
       renderModels(res);
+      break;
+    case 'sources':
+      renderSources(res);
+      break;
+    case 'source_models':
+      renderSourceModels(res);
+      break;
+    case 'source_models_live':
+      renderSourceModelsLive(res);
+      break;
+    case 'source_switched':
+      applySourceSwitch(res);
+      break;
+    case 'source_key_saved':
+      applySourceKeySaved(res);
       break;
     case 'effort':
       renderEffort(res);
@@ -480,7 +518,10 @@ function renderModels(res) {
   // fallback for a `/model` typed at the prompt, where there is no panel to
   // paint into and the operator is reading the transcript.
   if (!el['model-panel'].hidden) {
-    R.renderModelList(res.models || [], res.current);
+    // An empty cached list is not painted: for the upstreams whose catalog is
+    // fetched rather than declared, the live fetch is already in flight and
+    // "no models reported" would be a lie that lasts one round trip.
+    if ((res.models || []).length) R.renderModelList(res.models, res.current);
     return;
   }
   const lines = ['MODELS', ''];
@@ -489,6 +530,133 @@ function renderModels(res) {
   }
   lines.push('', '  /model <name>');
   R.appendMessage({ role: 'sys', text: lines.join('\n') });
+}
+
+function renderSources(res) {
+  // The panel is open: fill it with buttons. The transcript line is the
+  // fallback for a `/source` typed at the prompt, where there is no panel to
+  // paint into and the operator is reading the transcript.
+  if (!el['source-panel'].hidden) {
+    set({ sources: res.sources || [], source: res.current || state.source },
+      'sources');
+    R.renderSourceList(res.sources || [], res.current);
+    R.renderSourceChip();
+    return;
+  }
+  const lines = ['UPSTREAM', ''];
+  for (const s of res.sources || []) {
+    const mark = s.key === res.current ? '◉' : '○';
+    const key = s.has_key ? '' : '  (no key)';
+    lines.push(`  ${mark} ${s.key.padEnd(14)} ${s.label}${key}`);
+  }
+  lines.push('', '  /source <name>');
+  R.appendMessage({ role: 'sys', text: lines.join('\n') });
+}
+
+/* The model list for the upstream the operator just picked. The panel is
+ * already open on the upstream list, so the models replace it — the two are
+ * one gesture: pick the route, then pick the model on it. */
+function renderSourceModels(res) {
+  const panelOpen = !el['model-panel'].hidden;
+  if (panelOpen && res.key === state.source) {
+    // A cold cache answers an empty list for the sources whose catalog is
+    // fetched rather than declared. The live fetch is already in flight and
+    // will paint the real one, so an empty cached answer is not painted at
+    // all — "no models reported" would be a lie that lasts one round trip.
+    if ((res.models || []).length) {
+      R.renderModelList(res.models, res.current);
+    }
+    return;
+  }
+  // A list for a source that is not the live one, or a list nobody asked to
+  // see in a panel: show it in the transcript rather than repainting the model
+  // panel with a list that would switch the session to a model on a route it
+  // is not on.
+  const lines = [`${res.label || res.key} — MODELS`, ''];
+  for (const m of res.models || []) lines.push(`  ○ ${m}`);
+  if (!(res.models || []).length) lines.push('  (no models reported)');
+  R.appendMessage({ role: 'sys', text: lines.join('\n') });
+}
+
+/* The live catalog for the upstream the panel is showing. This is the answer
+ * that matters for the sources whose list is fetched rather than declared —
+ * Gemini, UnoRouter, OpenRouter, AIHubMix, TokenHarbour, BeatAPI, InfronAI —
+ * where the cached read is empty until something warms it.
+ *
+ * It is painted only if the panel is still open on that upstream: a slow
+ * gateway must not repaint the panel with a list belonging to a route the
+ * operator has since left. A failure is shown in the panel rather than the
+ * transcript, because the panel is where the operator is looking and an empty
+ * list with no reason reads as "this upstream serves nothing". */
+function renderSourceModelsLive(res) {
+  if (el['model-panel'].hidden || res.key !== state.source) return;
+  // An empty live answer is not painted: a gateway that lists nothing is
+  // either a source with a declared fallback already on screen or one whose
+  // catalog is genuinely empty, and in both cases replacing the list with
+  // "no models" loses more than it tells.
+  if (!(res.models || []).length) return;
+  R.renderModelList(res.models, state.modelId);
+}
+
+/* The switch landed. The engine's answer is the truth: the new source, its
+ * label, the model it landed on and the refreshed catalog.
+ *
+ * The upstream panel closes and the model panel opens on the new route's
+ * list, because that is the second half of the same gesture: the operator
+ * picked which mind, and the next question is which model on it. A model the
+ * previous route served is a 404 on this one, so the list has to be the new
+ * upstream's — which is what `source_models` answers. */
+function applySourceSwitch(res) {
+  set({
+    source: res.source,
+    sourceLabel: res.source_label || res.label || res.source,
+    sources: res.sources || state.sources,
+    model: res.model || state.model,
+    modelId: res.model_id || state.modelId,
+    endpoint: res.endpoint || state.endpoint,
+  }, 'source');
+  R.renderChips();
+  R.renderSourceList(state.sources, state.source);
+  R.showSourceKey(null);
+  pendingSourceKey = '';
+  R.appendMessage({
+    role: 'sys',
+    text: `upstream → ${res.source_label || res.label} · model ${res.model}`,
+    level: 'ok',
+  });
+  noteActivity(`upstream ${res.source_label || res.label}`, 'ok');
+  toggleSourcePanel(false);
+  // The model panel opens on the new route's list. `source_models` names the
+  // source explicitly rather than asking `/model` for "whatever is active" —
+  // the two agree here, and naming it is what makes the panel's list provably
+  // the one belonging to the upstream the operator just picked.
+  el['model-panel'].hidden = false;
+  R.renderModelList(state.modelId ? [state.modelId] : [], state.modelId);
+  conn.send({ op: 'source_models', source: res.source, session: state.active });
+  // And the live catalog, which is the only answer for the upstreams whose
+  // list is fetched rather than declared. It is a separate op because it is a
+  // network round-trip: the cached list paints the panel now, this replaces it
+  // when the gateway answers.
+  conn.send({ op: 'source_models_live', source: res.source });
+}
+
+/* A key was stored. The catalog came back with it, so the row that said
+ * "no key" now has one — and the switch follows, because saving a key for a
+ * source you just clicked is a request to use it. */
+function applySourceKeySaved(res) {
+  set({ sources: res.sources || state.sources }, 'sources');
+  R.renderSourceList(state.sources, state.source);
+  R.renderSourceChip();
+  R.appendMessage({
+    role: 'sys',
+    text: `${res.label} key saved (…${res.tail || '????'}) to ${res.path || 'profile'}`,
+    level: 'ok',
+  });
+  noteActivity(`${res.label} key saved`, 'ok');
+  const key = res.key || pendingSourceKey;
+  pendingSourceKey = '';
+  R.showSourceKey(null);
+  if (key) switchSource(key);
 }
 
 function renderEffort(res) {
@@ -618,6 +786,10 @@ function toggleModelPanel(force) {
     // name, which an aliased source may spell differently.
     R.renderModelList(state.modelId ? [state.modelId] : [], state.modelId);
     conn.send({ op: 'command', text: '/model', session: state.active });
+    // `/model` answers the cache, which is empty for the upstreams whose list
+    // is fetched rather than declared. The live fetch is what fills the panel
+    // for those, and it is a separate op because it is a network round-trip.
+    if (state.source) conn.send({ op: 'source_models_live', source: state.source });
   }
 }
 
@@ -625,6 +797,61 @@ function setModel(name) {
   conn.send({ op: 'model', model: name });
   toggleModelPanel(false);
 }
+
+/* ── the upstream picker ────────────────────────────────────────────────── */
+
+/* The chip between the mode and the model opens a panel of upstreams. The
+ * list is the engine's (`/source` with no argument) — which sources exist,
+ * which have a key and which is live are facts only the engine has.
+ *
+ * A row with no key is not a dead end: the click opens the key box under the
+ * list, and saving a key there switches to it. That is the whole point of
+ * putting the upstream next to the model — the operator picks the mind they
+ * want and supplies the credential in the same gesture, instead of being sent
+ * to a terminal to type a command. */
+function toggleSourcePanel(force) {
+  const panel = el['source-panel'];
+  const show = force !== undefined ? force : panel.hidden;
+  panel.hidden = !show;
+  if (show) {
+    // Paint what we already know, then ask for the live list. The cached
+    // catalog is in the snapshot, so the panel is never empty while it waits.
+    R.renderSourceList(state.sources || [], state.source);
+    R.showSourceKey(null);
+    conn.send({ op: 'command', text: '/source', session: state.active });
+  } else {
+    R.showSourceKey(null);
+  }
+}
+
+/* A row was clicked. With a key: switch. Without one: ask for it. */
+function pickSource(key) {
+  const row = (state.sources || []).find((s) => s.key === key);
+  if (row && !row.has_key) {
+    pendingSourceKey = key;
+    R.showSourceKey(row);
+    return;
+  }
+  pendingSourceKey = '';
+  R.showSourceKey(null);
+  switchSource(key);
+}
+
+function switchSource(key) {
+  conn.send({ op: 'source', source: key, session: state.active });
+}
+
+/* The key box's save button. The key goes to the engine, which writes the
+ * mode-600 profile and answers with the new catalog; the switch follows in
+ * the same round-trip so the operator does not have to click the row twice. */
+function saveSourceKey() {
+  const key = el['source-key-input'].value.trim();
+  if (!key || !pendingSourceKey) return;
+  el['source-key-input'].value = '';
+  conn.send({ op: 'source_key', source: pendingSourceKey, key });
+}
+
+let pendingSourceKey = '';
 
 /* ── the palette ────────────────────────────────────────────────────────── */
 
@@ -635,6 +862,7 @@ const PALETTE_ITEMS = [
   { cmd: '/mode blackhat', desc: 'offensive doctrine' },
   { cmd: '/mode plan', desc: 'read-only' },
   { cmd: '/model', desc: 'show or switch the model' },
+  { cmd: '/source', desc: 'show or switch the upstream' },
   { cmd: '/effort', desc: 'how hard the model thinks' },
   { cmd: '/effort high', desc: 'think harder' },
   { cmd: '/effort off', desc: 'no reasoning' },
@@ -686,6 +914,8 @@ window.__zim = {
   },
   setTheme,
   setModel,
+  pickSource,
+  switchSource,
   runCommand,
 };
 
@@ -719,8 +949,15 @@ function wire() {
   el['btn-rain'].onclick = toggleRain;
 
   el['chip-mode'].onclick = () => runCommand('/mode');
+  el['chip-source'].onclick = () => toggleSourcePanel();
   el['chip-model'].onclick = () => toggleModelPanel();
   el['chip-effort'].onclick = () => runCommand('/effort');
+
+  el['source-close'].onclick = () => toggleSourcePanel(false);
+  el['source-key-save'].onclick = () => saveSourceKey();
+  el['source-key-input'].addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') el['source-key-save'].click();
+  });
 
   el['model-close'].onclick = () => toggleModelPanel(false);
   el['model-custom-apply'].onclick = () => {
@@ -753,6 +990,7 @@ function wire() {
     } else if (ev.key === 'Escape') {
       if (!el['theme-panel'].hidden) toggleThemePanel(false);
       if (!el['model-panel'].hidden) toggleModelPanel(false);
+      if (!el['source-panel'].hidden) toggleSourcePanel(false);
       if (!el['palette'].hidden) R.closePalette();
     }
   });
@@ -769,6 +1007,11 @@ function wire() {
     if (!model.hidden && !model.contains(ev.target)
         && !el['chip-model'].contains(ev.target)) {
       toggleModelPanel(false);
+    }
+    const source = el['source-panel'];
+    if (!source.hidden && !source.contains(ev.target)
+        && !el['chip-source'].contains(ev.target)) {
+      toggleSourcePanel(false);
     }
   });
 }

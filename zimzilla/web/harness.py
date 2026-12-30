@@ -223,6 +223,9 @@ class WebHarness:
             "workdir": str(active.cfg.workdir),
             "endpoint": active.cfg.redacted_endpoint(),
             "source": sources_mod.active_key(active.cfg.base_url) or "custom",
+            "source_label": sources_mod.source_label(
+                sources_mod.active_key(active.cfg.base_url) or ""),
+            "sources": sources_mod.source_catalog(active.cfg.base_url),
             "context_window": window,
             "compact_threshold": (agent.compact_threshold(window)
                                   if agent else 0),
@@ -470,6 +473,91 @@ class WebHarness:
         return {"ok": True, "model": session.cfg.display_model,
                 "model_id": session.cfg.model}
 
+    # ---- the upstream -----------------------------------------------------
+    def set_source(self, session, key: str) -> dict:
+        """Move this session to another upstream. Returns a result dict.
+
+        The switch itself is :func:`sources.switch_to` — the same function the
+        TUI's ``/zim-<source>`` commands are built on, so a switch made from
+        the browser and one made from the terminal land on the same route with
+        the same model. What lives here is the part that is the *harness's*:
+        dropping the cached client so the next turn rebuilds against the new
+        host, and telling every tab the session list changed.
+
+        A source with no credential is not an error to swallow: the answer
+        carries ``needs_key`` and the command that sets one, and the client
+        turns that into a key prompt rather than a dead end.
+        """
+        key = (key or "").strip().lower()
+        if not key:
+            return {"ok": False, "error": "no source given"}
+        if self.busy(session):
+            return {"ok": False, "error": "a turn is running — cancel first"}
+        result = sources_mod.switch_to(session.cfg, key)
+        if not result.get("ok"):
+            return result
+        # The client is built lazily from cfg, so dropping it is the whole
+        # switch: the next turn constructs one against the new base URL, the
+        # new credential and the new headers.
+        session.agent._client = None  # noqa: SLF001 - same package
+        session.agent.set_model(session.cfg.model)
+        self.broadcast_sessions()
+        result["source"] = key
+        result["source_label"] = result.get("label") or key
+        result["sources"] = sources_mod.source_catalog(session.cfg.base_url)
+        result["endpoint"] = session.cfg.redacted_endpoint()
+        result["model"] = session.cfg.display_model
+        result["model_id"] = session.cfg.model
+        result["kind"] = "source_switched"
+        return result
+
+    def source_key_saved(self, key: str) -> dict:
+        """The catalog after a key was stored, so the picker can repaint."""
+        return {"ok": True, "kind": "source_key_saved", "key": key,
+                "label": sources_mod.source_label(key),
+                "sources": sources_mod.source_catalog()}
+
+    def source_models(self, session, key: str) -> dict:
+        """The cached model list for *key* — no network, for the picker.
+
+        A cold cache answers the declared fallback, which is what makes the
+        panel paint immediately on a click. The live list is a separate call
+        (:meth:`warm_source_models`) because it is a network round-trip and a
+        click must not wait on one.
+        """
+        key = (key or "").strip().lower()
+        if not key:
+            return {"ok": False, "error": "no source given"}
+        models = sources_mod.models_for_key(key)
+        return {"ok": True, "kind": "source_models", "key": key,
+                "label": sources_mod.source_label(key),
+                "models": list(models) if models else [],
+                "current": (session.cfg.model
+                            if sources_mod.active_key(session.cfg.base_url) == key
+                            else "")}
+
+    def warm_source_models(self, key: str) -> dict:
+        """Fetch *key*'s live catalog. Blocking — call it off the loop."""
+        key = (key or "").strip().lower()
+        if not key:
+            return {"ok": False, "error": "no source given"}
+        ids, err = sources_mod.fetch_models_for_key(key)
+        if ids is None:
+            return {"ok": False, "kind": "source_models_live", "key": key,
+                    "label": sources_mod.source_label(key),
+                    "error": err or "no catalog"}
+        return {"ok": True, "kind": "source_models_live", "key": key,
+                "label": sources_mod.source_label(key), "models": ids}
+
+    def save_source_key(self, key: str, token: str) -> dict:
+        """Store a credential for *key*. Returns a result dict.
+
+        The key is never echoed: the answer carries the last four characters
+        and the path, which is enough to tell one key from another and not
+        enough to be one.
+        """
+        return sources_mod.save_key_for(key, token)
+
     def set_effort(self, session, level: str) -> dict:
         ok, message = effort_mod.validate(str(level))
         if not ok:
@@ -526,6 +614,14 @@ class WebHarness:
                         "current": session.cfg.model,
                         "models": list(models)}
             return self.set_model(session, args[0])
+        if cmd == "source":
+            if not args:
+                return {"ok": True, "kind": "sources",
+                        "current": (sources_mod.active_key(session.cfg.base_url)
+                                    or "custom"),
+                        "sources": sources_mod.source_catalog(
+                            session.cfg.base_url)}
+            return self.set_source(session, args[0])
         if cmd == "effort":
             if not args:
                 return {"ok": True, "kind": "effort",
@@ -676,6 +772,7 @@ def _help_groups() -> list[dict]:
          "blurb": "which model answers · and how hard it thinks",
          "rows": [
              ["/model [name]", "show or switch the model"],
+             ["/source [name]", "show or switch the upstream"],
              ["/effort [low|medium|high|off]", "how hard the model thinks"],
              ["/think", "toggle showing the model's own reasoning"],
              ["/limits", "context window, round caps, timeouts"],

@@ -25,6 +25,8 @@ export const state = {
   workdir: '',
   endpoint: '',
   source: '',
+  sourceLabel: '',
+  sources: [],
   contextWindow: 0,
   compactThreshold: 0,
   showThinking: true,

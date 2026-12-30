@@ -141,6 +141,34 @@
   animation: pulse 0.9s ease-in-out infinite;
 }
 
+/* The upstream chip sits between the mode and the model, because that is the
+ * order the choice is made in: which mind, on which route, at which model.
+ * Its dot says whether the route has a credential — a source with no key is
+ * still selectable (the click opens the key box), and the dot is what says so
+ * before the click rather than after it. */
+.chip-source { max-width: 190px; }
+.chip-source #chip-source-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip-src-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.chip-source.ready .chip-src-dot {
+  background: var(--primary);
+  box-shadow: 0 0 8px var(--glow);
+}
+.chip-source.nokey .chip-src-dot {
+  background: var(--amber);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--amber) 60%, transparent);
+}
+
 .icon-btn {
   display: grid;
   place-items: center;
@@ -859,6 +887,95 @@
   font-size: 11px;
 }
 .theme-custom input::placeholder { color: var(--text-faint); }
+
+/* ── the upstream picker ────────────────────────────────────────────────── */
+
+.source-panel { width: 340px; }
+.source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+.source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s, background 0.2s, transform 0.15s;
+}
+.source-row:hover {
+  border-color: var(--line);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+.source-row.active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.source-row.nokey { color: var(--text-faint); }
+.source-row .source-mark {
+  flex: 0 0 auto;
+  width: 10px;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.source-row.active .source-mark { color: var(--primary); }
+.source-row .source-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-row .source-kind {
+  flex: 0 0 auto;
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.source-row .source-keymark {
+  flex: 0 0 auto;
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--amber);
+}
+.source-row.active .source-keymark { color: var(--amber); }
+
+.source-key {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.source-key-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--text-dim);
+}
+.source-key-hint {
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  text-align: right;
+}
+.source-key .picker-custom { margin-top: 0; }
 
 /* ── modals ─────────────────────────────────────────────────────────────── */
 

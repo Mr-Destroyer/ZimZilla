@@ -11,6 +11,10 @@ both directions and deliberately small:
         {"op": "theme",    "name": "amber"}
         {"op": "mode",     "mode": "danger", "session": 1}
         {"op": "model",    "model": "…", "session": 1}
+        {"op": "source",   "source": "nvidia", "session": 1}
+        {"op": "source_models", "source": "nvidia", "session": 1}
+        {"op": "source_models_live", "source": "nvidia"}
+        {"op": "source_key", "source": "nvidia", "key": "nvapi-…"}
         {"op": "effort",   "level": "high", "session": 1}
         {"op": "think",    "on": true, "session": 1}
         {"op": "compact",  "session": 1}
@@ -316,6 +320,48 @@ class WebServer:
             result = self.harness.set_model(session, str(data.get("model") or ""))
             await self._send(ws, lock=lock, payload={"type": "command_result",
                                   "command": "/model", "result": result})
+            return None
+
+        if op == "source":
+            result = self.harness.set_source(session,
+                                             str(data.get("source") or ""))
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/source", "result": result})
+            return None
+
+        if op == "source_models":
+            # The cached list, so the panel paints on the click. The live one
+            # is a separate op because it is a network round-trip.
+            result = self.harness.source_models(session,
+                                                str(data.get("source") or ""))
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/source models", "result": result})
+            return None
+
+        if op == "source_models_live":
+            # Blocking fetch, off the loop: a slow gateway must not stall the
+            # socket for every other session in the process.
+            key = str(data.get("source") or "")
+            result = await asyncio.to_thread(self.harness.warm_source_models,
+                                             key)
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/source models live",
+                                  "result": result})
+            return None
+
+        if op == "source_key":
+            key = str(data.get("source") or "")
+            result = self.harness.save_source_key(key,
+                                                  str(data.get("key") or ""))
+            if result.get("ok"):
+                # The catalog changed: the row that said "no key" now has one,
+                # and the picker has to repaint from the engine's answer rather
+                # than from a guess about what saving a key did.
+                result = {**self.harness.source_key_saved(key),
+                          "path": result.get("path"),
+                          "tail": result.get("tail")}
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/source key", "result": result})
             return None
 
         if op == "effort":

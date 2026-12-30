@@ -48,6 +48,9 @@
       <button class="chip" id="chip-mode" title="agent mode">
         <span class="chip-dot"></span><span id="chip-mode-label">AUTO</span>
       </button>
+      <button class="chip chip-source" id="chip-source" title="upstream">
+        <span class="chip-src-dot" id="chip-source-dot"></span><span id="chip-source-label">—</span>
+      </button>
       <button class="chip" id="chip-model" title="model">
         <span id="chip-model-label">—</span>
       </button>
@@ -174,6 +177,25 @@
   <div class="picker-custom">
     <input id="model-custom-input" type="text" placeholder="any model id — openai/gpt-oss-20b" spellcheck="false">
     <button class="ghost-btn" id="model-custom-apply">apply</button>
+  </div>
+</div>
+
+<!-- ── the upstream picker ──────────────────────────────────────────────── -->
+<div id="source-panel" class="picker-panel source-panel" hidden>
+  <div class="picker-head">
+    <span>UPSTREAM</span>
+    <button class="icon-btn small" id="source-close" aria-label="close">×</button>
+  </div>
+  <div class="source-list" id="source-list"></div>
+  <div class="source-key" id="source-key" hidden>
+    <div class="source-key-head">
+      <span id="source-key-label">—</span>
+      <span class="source-key-hint" id="source-key-hint"></span>
+    </div>
+    <div class="picker-custom">
+      <input id="source-key-input" type="password" placeholder="paste the API key" spellcheck="false" autocomplete="off">
+      <button class="ghost-btn" id="source-key-save">save</button>
+    </div>
   </div>
 </div>
 
