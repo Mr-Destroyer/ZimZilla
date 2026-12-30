@@ -85,65 +85,6 @@ CONTEXT_LENGTHS: dict[str, int] = {
 #: Free models need a Discord check-in every 6 hours (21600 seconds).
 CHECKIN_INTERVAL = 6 * 60 * 60
 
-#: Models measured to forward their own thinking, and the ones measured not to.
-#:
-#: This is a fact about the *route*, not about the model's family, and it is
-#: the reason the harness can say something useful when a turn arrives with
-#: reasoning tokens billed and no reasoning text. Measured 2026-12-30 against
-#: the live host, 3-4 runs each, streaming and not:
-#:
-#:   deepseek-ai/deepseek-v4.1-flash   3/3 forwarded ``reasoning_content``
-#:   openai/gpt-oss-120b               3/3 forwarded ``reasoning_content``
-#:   nous/deepseek-v4.1-flash-free     0/8 — the gateway strips it
-#:   nous/deepseek-v4.1-flash-1214-free 0/3 — the same
-#:   qwen/qwen-3.8-max                 0/3 — reports reasoning_tokens 0
-#:   z-ai/glm-5.3-flash                0/3 — reports reasoning_tokens, forwards none
-#:
-#: The free ids are the ones an operator lands on by default, so the notice
-#: this table feeds is the difference between "the model is not thinking" and
-#: "the model is thinking and this route is not showing you".
-REASONING_FORWARDED: tuple[str, ...] = (
-    "deepseek-ai/deepseek-v4.1-flash",
-    "openai/gpt-oss-120b",
-)
-
-#: Ids measured to bill reasoning tokens and forward none of the text. Kept
-#: separate from "not in REASONING_FORWARDED" so an id nobody has measured is
-#: not accused of stripping anything.
-REASONING_STRIPPED: tuple[str, ...] = (
-    "nous/deepseek-v4.1-flash-free",
-    "nous/deepseek-v4.1-flash-1214-free",
-    "nous/deepseek-v4.1-flash-1214-uncensored-free",
-    "z-ai/glm-5.3-flash",
-)
-
-
-def forwards_reasoning(model_id: str) -> bool | None:
-    """Whether *model_id* forwards its thinking. ``None`` when not measured.
-
-    Three-valued on purpose: ``False`` is a measurement, and an id nobody has
-    looked at must not be reported as one.
-    """
-    name = (model_id or "").strip()
-    if name in REASONING_FORWARDED:
-        return True
-    if name in REASONING_STRIPPED:
-        return False
-    return None
-
-
-def suggest_reasoning_model(model_id: str = "") -> str:
-    """A model on this route that does forward its thinking, or ``""``.
-
-    Offered when the current one strips it. The paid ``deepseek-v4.1-flash`` is
-    the same family as the free ids an operator lands on, so it is the closest
-    swap — and it is metered, which the caller says out loud rather than
-    hiding, because a suggestion that quietly costs money is worse than none.
-    """
-    if forwards_reasoning(model_id) is not False:
-        return ""
-    return REASONING_FORWARDED[0]
-
 
 @dataclass(frozen=True)
 class Model:

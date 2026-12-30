@@ -3044,22 +3044,6 @@ class ZimZillaApp(App):
                     warn=True,
                 )
 
-        elif etype == "reasoning_hidden":
-            # The endpoint billed reasoning tokens and forwarded none of the
-            # text. Said once per session, and it names the swap: a line that
-            # only says "your thinking is hidden" leaves the operator with
-            # nothing to do about it.
-            swap = (f" — /model {ev['suggestion']} forwards it (metered)"
-                    if ev.get("suggestion") else "")
-            spent = (f"spent {ev['tokens']:,} tokens thinking and this endpoint "
-                     "forwarded none of it" if ev.get("tokens") else
-                     "thinks before it answers and this endpoint forwards none "
-                     "of it")
-            self._sys_line(
-                f"{ev.get('model', 'this model')} {spent}{swap}",
-                warn=True,
-            )
-
         elif etype == "truncated":
             # The reply hit the output ceiling and was cut off. Said out loud
             # because the SDK drops a truncated tool call, so a `Write` that ran

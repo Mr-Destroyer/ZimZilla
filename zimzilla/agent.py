@@ -1002,13 +1002,6 @@ class Agent:
         #: turn — so the first image rejection strips every image from the
         #: history and retries, and later calls send none.
         self._images_dropped = False
-        #: Set once the operator has been told that this route bills reasoning
-        #: tokens but forwards none of the text. Said once per session rather
-        #: than once per turn: it is a property of the endpoint, not of the
-        #: turn, and a line repeated on every reply is noise the operator
-        #: learns to scroll past. Cleared by ``set_model``, because a different
-        #: model on the same route may well forward its thinking.
-        self._reasoning_hidden_noted = False
         self._client = None
 
     # ---- client -----------------------------------------------------------
@@ -1090,10 +1083,6 @@ class Agent:
         # evidence about this one. Forgetting the flag is what lets a session
         # switch from a text-only route to a vision model without restarting.
         self._images_dropped = False
-        # Same reasoning for the reasoning notice: whether a route forwards its
-        # thinking is a property of the model behind it, and the free ids on
-        # Nousai strip it while the paid ones on the same key do not.
-        self._reasoning_hidden_noted = False
 
     def set_mode(self, mode: str) -> None:
         from .config import MODES
@@ -1837,15 +1826,8 @@ class Agent:
 
             try:
                 final = None
-                #: Whether this round's stream carried any of the model's own
-                #: thinking. Read after the stream ends, against the usage
-                #: block: a route that reports reasoning tokens and forwards no
-                #: text is the case the notice below exists for.
-                saw_reasoning = False
                 async for ev, final_msg in self._stream_once(ceiling):
                     if ev is not None:
-                        if ev.get("type") == "reasoning_delta":
-                            saw_reasoning = True
                         yield ev
                     if final_msg is not None:
                         final = final_msg
@@ -1970,48 +1952,6 @@ class Agent:
                     "output": 0,
                     "cost": 0.0,
                     "context": self._last_input_tokens,
-                }
-
-            # ---- the thinking the endpoint billed and did not forward
-            #
-            # A reasoning model's thinking is billed against the output budget
-            # like any other token, and some routes report that they spent it
-            # while forwarding none of the text. Measured on Nousai's free
-            # models, 2026-12-30: ``completion_tokens_details.reasoning_tokens``
-            # came back 840 on a reply whose ``reasoning_content`` was stripped
-            # by the gateway — the model thought, the endpoint threw it away.
-            # The operator sees a turn that took a minute and produced three
-            # lines, with no way to tell that from a model that simply did not
-            # reason.
-            #
-            # Two ways to know, and both are needed because the gateway is not
-            # consistent about which one it gives you:
-            #
-            #   * the usage block says reasoning tokens were billed and not one
-            #     reasoning delta arrived — the direct evidence, and the only
-            #     one that works on a route nobody has measured;
-            #   * the model id is in the measured table of ids that strip it.
-            #     Measured 2026-12-30: Nousai's *primary* route strips the
-            #     ``completion_tokens_details`` block as well as the text, so
-            #     on the free ids the operator actually lands on the usage
-            #     evidence is absent and only the table can speak. The fallback
-            #     route on the same key forwards both.
-            #
-            # Said once per session. A route that forwards its thinking never
-            # reaches this branch, and a route that reports no usage block and
-            # is not in the table cannot be judged — it is left alone rather
-            # than accused.
-            billed_reasoning = int(getattr(usage, "reasoning_tokens", 0) or 0)
-            stripped = self._reasoning_stripped()
-            if (not saw_reasoning and not self._reasoning_hidden_noted
-                    and (billed_reasoning or stripped)):
-                self._reasoning_hidden_noted = True
-                yield {
-                    "type": "reasoning_hidden",
-                    "tokens": billed_reasoning,
-                    "model": self.cfg.model,
-                    "measured": bool(stripped),
-                    "suggestion": self._reasoning_suggestion(),
                 }
 
             # ---- normalise the calls before anything reads them
@@ -3024,40 +2964,6 @@ class Agent:
         what every model without a published limit has always used.
         """
         return self.published_output_ceiling() or self.cfg.max_tokens
-
-    def _reasoning_stripped(self) -> bool:
-        """Whether this model was measured to strip its own thinking.
-
-        Only the source's own table can answer, and only for a route that has
-        one. ``False`` for an id nobody has measured — an unmeasured model is
-        not accused of anything.
-        """
-        try:
-            from . import sources as sources_mod
-            if sources_mod.active_key(self.cfg.base_url) != "nousai":
-                return False
-            from . import nousai as ns_mod
-            return ns_mod.forwards_reasoning(self.cfg.model) is False
-        except Exception:  # noqa: BLE001 - a lookup must not break a turn
-            return False
-
-    def _reasoning_suggestion(self) -> str:
-        """A model on this route that does forward its thinking, or ``""``.
-
-        Asked only when the current one was measured to strip it, so the answer
-        is a swap the operator can make with ``/model`` rather than a guess.
-        Never raises: a suggestion is a nicety, and a lookup that broke a turn
-        would be worse than saying nothing.
-        """
-        try:
-            from . import sources as sources_mod
-            key = sources_mod.active_key(self.cfg.base_url)
-            if key != "nousai":
-                return ""
-            from . import nousai as ns_mod
-            return ns_mod.suggest_reasoning_model(self.cfg.model)
-        except Exception:  # noqa: BLE001 - a suggestion must not break a turn
-            return ""
 
     def _prices(self) -> tuple[float, float]:
         """``(in, out)`` per Mtok for the current model.
