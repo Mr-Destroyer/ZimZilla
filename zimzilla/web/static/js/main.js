@@ -417,7 +417,7 @@ function handleCommandResult(msg) {
         R.appendMessage({ role: 'sys', text: `mode → ${res.label} (${res.blurb})`,
           level: 'ok' });
       } else if (res.model) {
-        set({ model: res.model }, 'model');
+        set({ model: res.model, modelId: res.model_id || res.model }, 'model');
         R.renderChips();
         R.appendMessage({ role: 'sys', text: `model → ${res.model}`, level: 'ok' });
       } else if (res.effort !== undefined) {
@@ -476,6 +476,13 @@ function renderModes(res) {
 }
 
 function renderModels(res) {
+  // The panel is open: fill it with buttons. The transcript line is the
+  // fallback for a `/model` typed at the prompt, where there is no panel to
+  // paint into and the operator is reading the transcript.
+  if (!el['model-panel'].hidden) {
+    R.renderModelList(res.models || [], res.current);
+    return;
+  }
   const lines = ['MODELS', ''];
   for (const m of res.models) {
     lines.push(`  ${m === res.current ? '◉' : '○'} ${m}`);
@@ -593,6 +600,32 @@ function setTheme(name) {
   conn.send({ op: 'theme', name });
 }
 
+/* ── the model picker ───────────────────────────────────────────────────── */
+
+/* The chip opens a panel of buttons rather than printing a list into the
+ * transcript. The list is the engine's answer to `/model` with no argument —
+ * whatever the active upstream actually serves — and each row is a click that
+ * sends the same `/model <id>` the operator would have typed. */
+function toggleModelPanel(force) {
+  const panel = el['model-panel'];
+  const show = force !== undefined ? force : panel.hidden;
+  panel.hidden = !show;
+  if (show) {
+    // Paint what we already know, then ask for the live list. The cached
+    // `state.modelId` is one row and the fetch is a round trip; showing the
+    // current model immediately means the panel is never empty while it waits.
+    // `modelId` is the wire id the list is keyed by — `model` is the display
+    // name, which an aliased source may spell differently.
+    R.renderModelList(state.modelId ? [state.modelId] : [], state.modelId);
+    conn.send({ op: 'command', text: '/model', session: state.active });
+  }
+}
+
+function setModel(name) {
+  conn.send({ op: 'model', model: name });
+  toggleModelPanel(false);
+}
+
 /* ── the palette ────────────────────────────────────────────────────────── */
 
 const PALETTE_ITEMS = [
@@ -652,6 +685,7 @@ window.__zim = {
     conn.send({ op: 'close_session', uid });
   },
   setTheme,
+  setModel,
   runCommand,
 };
 
@@ -685,8 +719,17 @@ function wire() {
   el['btn-rain'].onclick = toggleRain;
 
   el['chip-mode'].onclick = () => runCommand('/mode');
-  el['chip-model'].onclick = () => runCommand('/model');
+  el['chip-model'].onclick = () => toggleModelPanel();
   el['chip-effort'].onclick = () => runCommand('/effort');
+
+  el['model-close'].onclick = () => toggleModelPanel(false);
+  el['model-custom-apply'].onclick = () => {
+    const value = el['model-custom-input'].value.trim();
+    if (value) setModel(value);
+  };
+  el['model-custom-input'].addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') el['model-custom-apply'].click();
+  });
 
   el['perm-yes'].onclick = () => R.answerPermission('yes');
   el['perm-no'].onclick = () => R.answerPermission('no');
@@ -709,16 +752,24 @@ function wire() {
       openPalette();
     } else if (ev.key === 'Escape') {
       if (!el['theme-panel'].hidden) toggleThemePanel(false);
+      if (!el['model-panel'].hidden) toggleModelPanel(false);
       if (!el['palette'].hidden) R.closePalette();
     }
   });
 
-  // Click outside the theme panel closes it.
+  // Click outside a panel closes it. Each panel has its own opener, so the
+  // click that opened it is not also the click that closes it.
   document.addEventListener('click', (ev) => {
-    const panel = el['theme-panel'];
-    if (panel.hidden) return;
-    if (panel.contains(ev.target) || el['btn-theme'].contains(ev.target)) return;
-    toggleThemePanel(false);
+    const theme = el['theme-panel'];
+    if (!theme.hidden && !theme.contains(ev.target)
+        && !el['btn-theme'].contains(ev.target)) {
+      toggleThemePanel(false);
+    }
+    const model = el['model-panel'];
+    if (!model.hidden && !model.contains(ev.target)
+        && !el['chip-model'].contains(ev.target)) {
+      toggleModelPanel(false);
+    }
   });
 }
 

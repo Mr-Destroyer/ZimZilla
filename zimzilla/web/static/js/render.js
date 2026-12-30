@@ -69,7 +69,9 @@ export function cacheElements() {
     'chip-mode', 'chip-mode-label', 'chip-model', 'chip-model-label',
     'chip-effort', 'chip-effort-label', 'btn-theme', 'btn-rain',
     'theme-panel', 'theme-grid', 'theme-close', 'theme-custom-input',
-    'theme-custom-apply', 'perm-modal', 'perm-tool', 'perm-radius',
+    'theme-custom-apply', 'model-panel', 'model-list', 'model-close',
+    'model-custom-input', 'model-custom-apply',
+    'perm-modal', 'perm-tool', 'perm-radius',
     'perm-body', 'perm-yes', 'perm-no', 'perm-always',
     'palette', 'palette-input', 'palette-list',
     'stage-state', 'pulse-dot', 'brand-ver', 'rain',
@@ -415,6 +417,34 @@ export function renderThemeGrid() {
       + `<span>${esc(name)}</span>`;
     btn.onclick = () => window.__zim.setTheme(name);
     grid.appendChild(btn);
+  }
+}
+
+/* ── the model picker ───────────────────────────────────────────────────── */
+
+/* One button per model the active upstream serves. The list is the engine's
+ * (`/model` with no argument), not a hardcoded one: a model the upstream does
+ * not know is a 404 at request time, not a switch. */
+export function renderModelList(models, current) {
+  const list = el['model-list'];
+  list.innerHTML = '';
+  if (!models || !models.length) {
+    const empty = document.createElement('div');
+    empty.className = 'model-empty';
+    empty.textContent = 'no models reported for this source';
+    list.appendChild(empty);
+    return;
+  }
+  for (const name of models) {
+    const active = name === current;
+    const btn = document.createElement('button');
+    btn.className = 'model-row' + (active ? ' active' : '');
+    btn.type = 'button';
+    btn.title = name;
+    btn.innerHTML = `<span class="model-mark">${active ? '◉' : '○'}</span>`
+      + `<span class="model-name">${esc(name)}</span>`;
+    btn.onclick = () => window.__zim.setModel(name);
+    list.appendChild(btn);
   }
 }
 

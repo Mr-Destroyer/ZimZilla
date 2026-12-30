@@ -164,6 +164,19 @@
   </div>
 </div>
 
+<!-- ── the model picker ─────────────────────────────────────────────────── -->
+<div id="model-panel" class="picker-panel" hidden>
+  <div class="picker-head">
+    <span>MODEL</span>
+    <button class="icon-btn small" id="model-close" aria-label="close">×</button>
+  </div>
+  <div class="model-list" id="model-list"></div>
+  <div class="picker-custom">
+    <input id="model-custom-input" type="text" placeholder="any model id — openai/gpt-oss-20b" spellcheck="false">
+    <button class="ghost-btn" id="model-custom-apply">apply</button>
+  </div>
+</div>
+
 <!-- ── the permission modal ─────────────────────────────────────────────── -->
 <div id="perm-modal" class="modal" hidden>
   <div class="modal-card">

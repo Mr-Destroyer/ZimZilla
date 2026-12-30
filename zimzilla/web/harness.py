@@ -464,7 +464,11 @@ class WebHarness:
             return {"ok": False, "error": "no model given"}
         session.agent.set_model(model)
         self.broadcast_sessions()
-        return {"ok": True, "model": session.cfg.display_model}
+        # Both names: `model` is what the chip shows, `model_id` is the wire id
+        # the picker's list is keyed by. An aliased source spells them
+        # differently, and the picker marks the active row by id.
+        return {"ok": True, "model": session.cfg.display_model,
+                "model_id": session.cfg.model}
 
     def set_effort(self, session, level: str) -> dict:
         ok, message = effort_mod.validate(str(level))

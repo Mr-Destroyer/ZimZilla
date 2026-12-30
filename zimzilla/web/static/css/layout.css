@@ -722,7 +722,8 @@
 
 /* ── the theme panel ────────────────────────────────────────────────────── */
 
-.theme-panel {
+.theme-panel,
+.picker-panel {
   position: fixed;
   top: 54px;
   right: 14px;
@@ -737,7 +738,8 @@
               0 0 0 1px color-mix(in srgb, var(--primary) 8%, transparent);
   animation: panel-in 0.24s var(--ease-out) both;
 }
-.theme-panel-head {
+.theme-panel-head,
+.picker-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -781,12 +783,14 @@
   border-radius: 50%;
   box-shadow: 0 0 12px currentColor;
 }
-.theme-custom {
+.theme-custom,
+.picker-custom {
   display: flex;
   gap: 6px;
   margin-top: 12px;
 }
-.theme-custom input {
+.theme-custom input,
+.picker-custom input {
   flex: 1 1 auto;
   min-width: 0;
   padding: 6px 10px;
@@ -797,7 +801,63 @@
   font-size: 11px;
   outline: none;
 }
-.theme-custom input:focus { border-color: var(--primary); }
+.theme-custom input:focus,
+.picker-custom input:focus { border-color: var(--primary); }
+
+/* ── the model picker ───────────────────────────────────────────────────── */
+
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s, background 0.2s, transform 0.15s;
+}
+.model-row:hover {
+  border-color: var(--line);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+.model-row.active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.model-row .model-mark {
+  flex: 0 0 auto;
+  width: 10px;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.model-row.active .model-mark { color: var(--primary); }
+.model-row .model-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-empty {
+  padding: 10px 2px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
 .theme-custom input::placeholder { color: var(--text-faint); }
 
 /* ── modals ─────────────────────────────────────────────────────────────── */

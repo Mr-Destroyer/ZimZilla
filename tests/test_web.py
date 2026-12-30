@@ -298,6 +298,23 @@ def test_harness_commands() -> None:
     check("harness: the mode stuck", session.cfg.mode == "danger")
     check("harness: /mode with no argument lists",
           h.command(session, "/mode").get("kind") == "modes")
+    # The model picker's list is the engine's answer to `/model`, and a pick
+    # sends the same `/model <id>` the operator would have typed.
+    listed = h.command(session, "/model")
+    check("harness: /model with no argument lists",
+          listed.get("kind") == "models", str(listed))
+    check("harness: the model list names the current model",
+          listed.get("current") == session.cfg.model, str(listed.get("current")))
+    picked = h.set_model(session, "openai/gpt-oss-20b")
+    check("harness: a model pick switches", picked["ok"], str(picked))
+    check("harness: the model stuck",
+          session.cfg.model == "openai/gpt-oss-20b", session.cfg.model)
+    check("harness: the pick answers with the display name",
+          picked.get("model") == session.cfg.display_model, str(picked))
+    check("harness: the pick answers with the wire id",
+          picked.get("model_id") == "openai/gpt-oss-20b", str(picked))
+    check("harness: an empty model is refused",
+          not h.set_model(session, "  ")["ok"])
     check("harness: /theme switches",
           h.command(session, "/theme amber")["ok"])
     check("harness: the theme stuck", h.theme_name == "amber")
@@ -616,6 +633,10 @@ def test_client_files() -> None:
           'src="/static/js/main.js"' in html)
     check("client: the page has a theme picker",
           'id="theme-panel"' in html and 'id="theme-grid"' in html)
+    check("client: the page has a model picker",
+          'id="model-panel"' in html and 'id="model-list"' in html)
+    check("client: the model picker has a custom-id field",
+          'id="model-custom-input"' in html)
     check("client: the page has a permission modal",
           'id="perm-modal"' in html)
     check("client: the page has a command palette",
@@ -656,6 +677,34 @@ def test_client_files() -> None:
     check("client: the replay clears before it paints",
           replay.index("clearTranscriptView") < replay.index("if (!Array.isArray"),
           replay[:200])
+
+    # The model picker: the chip opens a panel of buttons, and a click sends
+    # the same `/model <id>` the operator would have typed. The list is the
+    # engine's answer to `/model`, not a hardcoded one — a model the upstream
+    # does not serve is a 404 at request time, not a switch.
+    check("client: the model chip opens the picker",
+          "el['chip-model'].onclick = () => toggleModelPanel()" in main)
+    check("client: the picker asks the engine for the list",
+          "conn.send({ op: 'command', text: '/model'" in main)
+    check("client: a model row sends the switch",
+          "conn.send({ op: 'model', model: name })" in main)
+    check("client: the picker closes on a pick",
+          "toggleModelPanel(false)" in main)
+    check("client: the picker closes on Escape",
+          "if (!el['model-panel'].hidden) toggleModelPanel(false)" in main)
+    check("client: the picker closes on an outside click",
+          "!el['chip-model'].contains(ev.target)" in main)
+    check("client: the picker has a custom-id apply",
+          "el['model-custom-apply'].onclick" in main)
+
+    render = (static / "js" / "render.js").read_text()
+    check("render: the model list is built as buttons",
+          "export function renderModelList" in render
+          and "btn.onclick = () => window.__zim.setModel(name)" in render)
+    check("render: the active model is marked",
+          "name === current" in render and "'◉' : '○'" in render)
+    check("render: the model list is cached in the element map",
+          "'model-panel', 'model-list'" in render)
 
 
 def test_cli_flag() -> None:
