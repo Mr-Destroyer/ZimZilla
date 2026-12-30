@@ -402,10 +402,21 @@ class Block:
 
 @dataclass
 class Usage:
-    """Token counts under the names the agent loop reads."""
+    """Token counts under the names the agent loop reads.
+
+    ``reasoning_tokens`` is the part of ``output_tokens`` the endpoint says it
+    spent thinking. It is carried separately because it is the only evidence a
+    route gives that the model reasoned at all when it forwards none of the
+    text: measured on Nousai's free models, ``completion_tokens_details``
+    reports ``reasoning_tokens: 840`` on a reply whose ``reasoning_content``
+    was stripped by the gateway. Without this the harness cannot tell "the
+    model did not think" from "the model thought and the endpoint threw it
+    away", and those two need different advice.
+    """
 
     input_tokens: int = 0
     output_tokens: int = 0
+    reasoning_tokens: int = 0
 
 
 @dataclass
@@ -815,9 +826,21 @@ def _delta_reasoning(delta: dict) -> str:
 def _usage_from(raw: Any) -> Usage:
     if not isinstance(raw, dict):
         return Usage()
+    # ``completion_tokens_details.reasoning_tokens`` is OpenAI's spelling and
+    # the one every gateway copying it uses (Nousai, OpenRouter, vLLM). The
+    # flat ``reasoning_tokens`` is accepted too: a few servers put it at the
+    # top level rather than nesting it, and reading only the nested form would
+    # report 0 on exactly the routes that do forward their thinking.
+    details = raw.get("completion_tokens_details")
+    reasoning = 0
+    if isinstance(details, dict):
+        reasoning = int(details.get("reasoning_tokens") or 0)
+    if not reasoning:
+        reasoning = int(raw.get("reasoning_tokens") or 0)
     return Usage(
         input_tokens=int(raw.get("prompt_tokens") or raw.get("input_tokens") or 0),
         output_tokens=int(raw.get("completion_tokens") or raw.get("output_tokens") or 0),
+        reasoning_tokens=reasoning,
     )
 
 

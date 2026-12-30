@@ -299,6 +299,24 @@ function handleEvent(msg) {
       });
       break;
 
+    case 'reasoning_hidden': {
+      // The endpoint billed reasoning tokens and forwarded none of the text.
+      // Said once per session, and it names the swap: a line that only says
+      // "your thinking is hidden" leaves the operator with nothing to do.
+      const swap = msg.suggestion
+        ? ` — /model ${msg.suggestion} forwards it (metered)`
+        : '';
+      const spent = msg.tokens
+        ? `spent ${msg.tokens} tokens thinking and this endpoint forwarded none of it`
+        : 'thinks before it answers and this endpoint forwards none of it';
+      R.appendMessage({
+        role: 'sys',
+        text: `${msg.model} ${spent}${swap}`,
+        level: 'warn',
+      });
+      break;
+    }
+
     default:
       // Unknown event: log it rather than swallow it. A new engine event that
       // the client does not know about should be visible in the console, not
