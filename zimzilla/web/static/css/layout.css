@@ -1614,6 +1614,20 @@
   animation: term-in 0.22s var(--ease-out) both;
   overflow: hidden;
 }
+/* Once the operator has moved or resized it, the pop-up is placed by its own
+ * inline geometry rather than the centred default. The animation has to go
+ * with it: its keyframes carry the centring transform, and a pop-up that
+ * snaps back to the middle on every open is not one the operator moved. */
+.term.placed {
+  left: 0;
+  top: 0;
+  bottom: auto;
+  transform: none;
+  max-height: none;
+  animation: none;
+}
+.term.dragging { user-select: none; }
+.term.dragging .term-head { cursor: grabbing; }
 /* Minimised is a title bar and nothing else. The command is still running and
  * the dot still says so — this is "I have seen enough of this scan", not
  * "stop showing me scans". */
@@ -1629,7 +1643,7 @@
   padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--line-soft);
   flex: 0 0 auto;
-  cursor: default;
+  cursor: grab;
 }
 .term-title {
   display: flex;
@@ -1770,6 +1784,32 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* The resize grip. A corner triangle rather than a border, so it reads as a
+ * handle and not as a stray line, and it is the only part of the pop-up that
+ * resizes — the body is a scroll area and a drag there is a text selection. */
+.term-grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  touch-action: none;
+  background: linear-gradient(
+    135deg,
+    transparent 0 50%,
+    color-mix(in srgb, var(--primary) 45%, transparent) 50% 58%,
+    transparent 58% 70%,
+    color-mix(in srgb, var(--primary) 45%, transparent) 70% 78%,
+    transparent 78%
+  );
+  opacity: 0.55;
+  transition: opacity 0.2s;
+}
+.term-grip:hover { opacity: 1; }
+/* A minimised pop-up is a title bar: there is nothing to resize. */
+.term.min .term-grip { display: none; }
 
 /* ── responsive ─────────────────────────────────────────────────────────── */
 

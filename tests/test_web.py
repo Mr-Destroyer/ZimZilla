@@ -1841,6 +1841,44 @@ def test_terminal_client() -> None:
     check("css: the keyframe carries the centring transform",
           "translate(-50%, 16px)" in anim)
 
+    # The pop-up is the operator's to place: drag the title bar to move it,
+    # drag the corner grip to resize it, and the placement is remembered.
+    check("client: the title bar and the grip are cached",
+          "'term-head'" in term and "'term-grip'" in term)
+    check("client: the page has a resize grip",
+          'id="term-grip"' in html)
+    check("client: the drag is wired up",
+          "T.initTermDrag()" in main)
+    check("term: the title bar moves the pop-up",
+          "beginDrag(ev, 'move')" in term)
+    check("term: the grip resizes the pop-up",
+          "beginDrag(ev, 'resize')" in term)
+    check("term: the drag uses pointer capture",
+          "setPointerCapture" in term and "releasePointerCapture" in term)
+    check("term: a drag on a button is a click, not a move",
+          "ev.target.closest('button')" in term)
+    check("term: the placement is remembered",
+          "localStorage.setItem(GEOM_KEY" in term
+          and "localStorage.getItem(GEOM_KEY)" in term)
+    check("term: a corrupt placement is not fatal",
+          "catch (e)" in term and "return null" in term)
+    check("term: the placement is clamped to the viewport",
+          "function clampGeom" in term and "vp.w - 80" in term)
+    check("term: the pop-up cannot be resized below a usable size",
+          "MIN_W" in term and "MIN_H" in term)
+    check("term: a window resize re-clamps the placement",
+          "window.addEventListener('resize'" in term)
+    check("css: a placed pop-up uses its own geometry",
+          ".term.placed {" in layout and "transform: none" in layout)
+    check("css: a placed pop-up drops the centring animation",
+          "animation: none" in layout)
+    check("css: the title bar is a grab handle",
+          "cursor: grab" in layout)
+    check("css: the grip is a resize handle",
+          ".term-grip {" in layout and "nwse-resize" in layout)
+    check("css: a minimised pop-up has no grip",
+          ".term.min .term-grip { display: none; }" in layout)
+
 
 # ---------------------------------------------------------------------------
 

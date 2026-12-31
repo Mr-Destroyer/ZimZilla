@@ -33,7 +33,7 @@ const el = {};
 export function cacheTermElements() {
   const ids = [
     'term', 'term-body', 'term-foot', 'term-label', 'term-count', 'term-dot',
-    'term-min', 'term-close',
+    'term-min', 'term-close', 'term-head', 'term-grip',
   ];
   for (const id of ids) el[id] = $(id);
   return el;
@@ -69,6 +69,163 @@ export function openTerm() {
   el.term.classList.remove('min');
   document.documentElement.classList.add('term-open');
   scrollToEnd();
+}
+
+/* ── moving and resizing ────────────────────────────────────────────────── */
+
+/* The pop-up is the operator's to place. It starts centred above the composer,
+ * and the moment it is dragged or resized it becomes a window with its own
+ * geometry — remembered across reloads, because a terminal that jumps back to
+ * the middle every time a command runs is one nobody bothers moving.
+ *
+ * Geometry is kept in a plain object and written to localStorage as JSON. The
+ * values are clamped to the viewport on every read *and* on every resize of
+ * the window: a size saved on a 1920-wide monitor must not put the pop-up
+ * off-screen on a 1366-wide one. */
+
+const GEOM_KEY = 'zimzilla.term.geom';
+
+/* The smallest a terminal can be and still be a terminal: a title bar, a
+ * couple of lines of output and the footer. */
+const MIN_W = 320;
+const MIN_H = 120;
+
+let geom = null;
+
+function viewport() {
+  return {
+    w: document.documentElement.clientWidth || window.innerWidth,
+    h: document.documentElement.clientHeight || window.innerHeight,
+  };
+}
+
+function clampGeom(g) {
+  const vp = viewport();
+  // Keep the title bar reachable: a pop-up dragged above the top edge or past
+  // the right edge can never be grabbed again, so at least 80 px of it stays
+  // on screen in each direction.
+  const x = Math.max(8 - g.w + 80, Math.min(g.x, vp.w - 80));
+  const y = Math.max(0, Math.min(g.y, vp.h - 40));
+  // The box may not grow past the viewport from where it sits.
+  const w = Math.max(MIN_W, Math.min(g.w, vp.w - x - 8));
+  const h = Math.max(MIN_H, Math.min(g.h, vp.h - y - 8));
+  return { x, y, w, h };
+}
+
+function loadGeom() {
+  try {
+    const raw = localStorage.getItem(GEOM_KEY);
+    if (!raw) return null;
+    const g = JSON.parse(raw);
+    if (!g || typeof g !== 'object') return null;
+    if (![g.x, g.y, g.w, g.h].every((n) => typeof n === 'number' && isFinite(n))) {
+      return null;
+    }
+    return clampGeom(g);
+  } catch (e) {
+    // A corrupt or unavailable store is not a reason to lose the terminal.
+    return null;
+  }
+}
+
+function saveGeom() {
+  if (!geom) return;
+  try {
+    localStorage.setItem(GEOM_KEY, JSON.stringify(geom));
+  } catch (e) { /* private mode, quota — the pop-up still works */ }
+}
+
+/* Paint the geometry onto the element. `placed` is what switches the pop-up
+ * from the centred default to its own coordinates. */
+function applyGeom() {
+  if (!el.term || !geom) return;
+  el.term.classList.add('placed');
+  el.term.style.left = `${geom.x}px`;
+  el.term.style.top = `${geom.y}px`;
+  el.term.style.width = `${geom.w}px`;
+  el.term.style.height = `${geom.h}px`;
+}
+
+/* The geometry a drag starts from. When the pop-up is still in its centred
+ * default there is no `geom` yet, so the first drag measures the box it is
+ * actually occupying and takes over from there. */
+function currentGeom() {
+  if (geom) return geom;
+  const r = el.term.getBoundingClientRect();
+  return { x: r.left, y: r.top, w: r.width, h: r.height };
+}
+
+/* One pointer drag, shared by the title bar and the grip.
+ *
+ * The move and up listeners go on the window, not on the handle: a fast drag
+ * leaves the 34 px title bar within a few pixels, and a listener on the handle
+ * alone would drop the window the moment the pointer crossed the transcript.
+ * Pointer capture is belt and braces on top of that — it keeps the events
+ * coming to this element even over an iframe — and it is allowed to fail: a
+ * pointer that is not active (a synthetic event, a browser that refuses) must
+ * not take the drag down with it. */
+function beginDrag(ev, mode) {
+  if (!el.term || ev.button !== 0) return;
+  // The title bar carries the minimise and close buttons; a drag that starts
+  // on one of them is a click, not a move.
+  if (mode === 'move' && ev.target.closest('button')) return;
+  ev.preventDefault();
+
+  const start = currentGeom();
+  const from = { x: ev.clientX, y: ev.clientY };
+  const target = ev.currentTarget;
+  try {
+    target.setPointerCapture(ev.pointerId);
+  } catch (e) { /* not an active pointer — the window listeners still work */ }
+  el.term.classList.add('dragging');
+
+  const onMove = (e) => {
+    const dx = e.clientX - from.x;
+    const dy = e.clientY - from.y;
+    if (mode === 'move') {
+      geom = clampGeom({ ...start, x: start.x + dx, y: start.y + dy });
+    } else {
+      // The grip is the bottom-right corner, so the top-left stays put and
+      // only the size changes.
+      geom = clampGeom({ ...start, w: start.w + dx, h: start.h + dy });
+    }
+    applyGeom();
+  };
+
+  const onUp = (e) => {
+    try {
+      target.releasePointerCapture?.(e.pointerId);
+    } catch (err) { /* already released */ }
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    el.term.classList.remove('dragging');
+    saveGeom();
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+}
+
+/* Wire the title bar and the grip. Called once, from main.js, next to the
+ * minimise and close handlers. */
+export function initTermDrag() {
+  if (el['term-head']) {
+    el['term-head'].addEventListener('pointerdown', (ev) => beginDrag(ev, 'move'));
+  }
+  if (el['term-grip']) {
+    el['term-grip'].addEventListener('pointerdown', (ev) => beginDrag(ev, 'resize'));
+  }
+  // A window that shrinks must not leave the pop-up hanging off the edge.
+  window.addEventListener('resize', () => {
+    if (!geom) return;
+    geom = clampGeom(geom);
+    applyGeom();
+  });
+  // Restore a placement from a previous visit.
+  geom = loadGeom();
+  if (geom) applyGeom();
 }
 
 export function closeTerm() {

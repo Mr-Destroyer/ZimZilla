@@ -1230,6 +1230,9 @@ function wire() {
   // saying so; close hides the pop-up and the next bash call opens it again.
   T.getTermEl('term-min').onclick = () => T.minimiseTerm();
   T.getTermEl('term-close').onclick = () => T.closeTerm();
+  // Drag the title bar to move it, drag the corner grip to resize it. The
+  // placement is remembered, so a terminal the operator moved stays moved.
+  T.initTermDrag();
   el['btn-term'].onclick = () => {
     T.toggleTerm();
     if (T.isOpen()) T.markSeen();
