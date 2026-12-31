@@ -13,12 +13,14 @@ import {
 } from './store.js';
 import * as R from './render.js';
 import * as P from './panes.js';
+import * as T from './term.js';
 import {
   playBoot, startRain, bindVisibility, themeSweep, flash,
 } from './anim.js';
 
 const el = R.cacheElements();
 P.cachePaneElements();
+T.cacheTermElements();
 
 /* ── the socket ─────────────────────────────────────────────────────────── */
 
@@ -162,6 +164,24 @@ function handleEvent(msg) {
     case 'rce_event':
       P.rceEvent(msg.event);
       P.markUnseen('rce');
+      break;
+
+    // The live terminal. A `bash` call is a command the model is running on
+    // this machine, and the operator asked to watch it: the pane opens on the
+    // command, paints its output as it arrives, and says how it exited. The
+    // three events are the whole lifecycle — start, chunk, done — and the
+    // chunks are coalesced by the bus, so a scan printing a line every
+    // millisecond arrives at 30 frames a second rather than a thousand.
+    case 'shell_start':
+      T.shellStart(msg);
+      break;
+
+    case 'shell_output':
+      T.shellOutput(msg);
+      break;
+
+    case 'shell_done':
+      T.shellDone(msg);
       break;
 
     case 'sys':
@@ -361,6 +381,12 @@ function applyState(s) {
   P.resetPanes();
   if (s.pentest) P.renderPentest(s.pentest);
   if (s.rce) P.renderRce(s.rce);
+  // The live terminal, on the same terms: a tab that opens mid-scan paints
+  // the scan rather than an empty box. The shells are per-session, so the
+  // pane's copy is cleared first — appending the new session's output to the
+  // old session's box would show one engagement's scan under another's name.
+  T.resetTerm();
+  if (s.shells) T.renderShells(s.shells);
   replayTranscript(s.transcript);
 }
 
@@ -1112,6 +1138,10 @@ window.__zim = {
   rceClose(sessionId) {
     conn.send({ op: 'rce_close', session_id: sessionId, session: state.active });
   },
+  // The live terminal. The pane's own buttons call back through here so the
+  // socket stays in one place.
+  termToggle() { T.toggleTerm(); },
+  termClose() { T.closeTerm(); },
 };
 
 /* ── boot ───────────────────────────────────────────────────────────────── */
@@ -1195,6 +1225,15 @@ function wire() {
   P.getPaneEl('rce-cmd').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') P.getPaneEl('rce-run').click();
   });
+
+  // The live terminal: minimise keeps the command running and the title bar
+  // saying so; close hides the pop-up and the next bash call opens it again.
+  T.getTermEl('term-min').onclick = () => T.minimiseTerm();
+  T.getTermEl('term-close').onclick = () => T.closeTerm();
+  el['btn-term'].onclick = () => {
+    T.toggleTerm();
+    if (T.isOpen()) T.markSeen();
+  };
 
   el['source-close'].onclick = () => toggleSourcePanel(false);
   el['source-key-save'].onclick = () => saveSourceKey();

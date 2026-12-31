@@ -140,6 +140,86 @@ def test_bus_fanout() -> None:
     asyncio.run(run())
 
 
+def test_bus_coalesces_shell_output() -> None:
+    """A command's output coalesces like a text delta — but per stream.
+
+    A feroxbuster scan prints a line every few milliseconds. Sending one frame
+    per line is the same mistake as one frame per token, and the fix is the
+    same: buffer and flush on the tick. The difference is that a shell has two
+    pipes and a session can have more than one command, so the buffer key has
+    to carry both — merging a command's stderr into its stdout would lose the
+    only thing that tells them apart.
+    """
+    from zimzilla.web.bus import EventBus, coalesce_key
+
+    check("bus: shell_output has a coalesce key",
+          coalesce_key({"type": "shell_output", "id": "a", "stream": "stdout"})
+          == "shell_output:a:stdout")
+    check("bus: stdout and stderr do not share a key",
+          coalesce_key({"type": "shell_output", "id": "a", "stream": "stdout"})
+          != coalesce_key({"type": "shell_output", "id": "a",
+                           "stream": "stderr"}))
+    check("bus: two commands do not share a key",
+          coalesce_key({"type": "shell_output", "id": "a", "stream": "stdout"})
+          != coalesce_key({"type": "shell_output", "id": "b",
+                           "stream": "stdout"}))
+    check("bus: a shell_done is not coalesced",
+          coalesce_key({"type": "shell_done", "id": "a"}) is None)
+
+    async def run() -> None:
+        bus = EventBus(tick=0.02)
+        bus.start()
+        sub = bus.subscribe(1)
+        for i in range(200):
+            bus.publish(1, {"type": "shell_output", "id": "s1",
+                            "stream": "stdout", "text": f"line {i}\n"})
+        await asyncio.sleep(0.08)
+        frames = []
+        while not sub.queue.empty():
+            frames.append(sub.queue.get_nowait())
+        check("bus: 200 shell chunks become one frame", len(frames) == 1,
+              f"got {len(frames)}")
+        payload = frames[0][1] if frames else {}
+        check("bus: the frame carries every line",
+              payload.get("text", "").count("\n") == 200,
+              f"got {payload.get('text', '').count(chr(10))} lines")
+        check("bus: the frame keeps the shell id",
+              payload.get("id") == "s1", str(payload.get("id")))
+        check("bus: the frame keeps the stream name",
+              payload.get("stream") == "stdout", str(payload.get("stream")))
+        check("bus: the frame is typed shell_output",
+              payload.get("type") == "shell_output", str(payload.get("type")))
+
+        # Two streams interleaved stay two frames, each with its own text.
+        bus.publish(1, {"type": "shell_output", "id": "s2",
+                        "stream": "stdout", "text": "out\n"})
+        bus.publish(1, {"type": "shell_output", "id": "s2",
+                        "stream": "stderr", "text": "err\n"})
+        await asyncio.sleep(0.08)
+        frames = []
+        while not sub.queue.empty():
+            frames.append(sub.queue.get_nowait()[1])
+        by_stream = {f.get("stream"): f.get("text") for f in frames}
+        check("bus: stdout and stderr arrive as separate frames",
+              by_stream.get("stdout") == "out\n"
+              and by_stream.get("stderr") == "err\n", str(by_stream))
+
+        # A shell_done flushes the output that preceded it, so the pane never
+        # paints the exit badge above the last line of output.
+        bus.publish(1, {"type": "shell_output", "id": "s3",
+                        "stream": "stdout", "text": "last\n"})
+        bus.publish(1, {"type": "shell_done", "id": "s3", "exit": 0})
+        await asyncio.sleep(0.01)
+        order = []
+        while not sub.queue.empty():
+            order.append(sub.queue.get_nowait()[1].get("type"))
+        check("bus: shell_done flushes the output before it",
+              order == ["shell_output", "shell_done"], str(order))
+        await bus.stop()
+
+    asyncio.run(run())
+
+
 # ---------------------------------------------------------------------------
 # the serialiser
 # ---------------------------------------------------------------------------
@@ -1020,6 +1100,267 @@ def test_requirements() -> None:
 
 
 # ---------------------------------------------------------------------------
+# the live terminal: bash output, streamed
+# ---------------------------------------------------------------------------
+
+def test_bash_streams() -> None:
+    """A command's output reaches the sink while the command is still running.
+
+    This is the whole feature. ``subprocess.run(capture_output=True)`` buffers
+    everything until the process exits, so a two-minute feroxbuster scan is two
+    minutes of a blank screen. The test proves the difference by timing: the
+    first chunk has to arrive well before the command finishes.
+    """
+    import time
+
+    from zimzilla import tools
+    from zimzilla.config import Config
+
+    cfg = Config.from_env(workdir=ROOT)
+    seen: list[tuple[float, str, str]] = []
+    started = time.monotonic()
+
+    def sink(stream: str, text: str) -> None:
+        seen.append((time.monotonic() - started, stream, text))
+
+    cfg._shell_sink = sink  # type: ignore[attr-defined]
+    result = tools.execute(
+        "bash",
+        {"command": "echo one; sleep 0.6; echo two; sleep 0.6; echo three"},
+        cfg)
+    elapsed = time.monotonic() - started
+
+    check("bash: the command still returns its whole output",
+          "one" in result.output and "three" in result.output, result.output)
+    check("bash: the exit code is still reported",
+          result.meta.get("exit") == 0, str(result.meta))
+    check("bash: the sink saw the output", len(seen) >= 3, str(len(seen)))
+    if seen:
+        first = seen[0][0]
+        check("bash: the first chunk arrived before the command finished",
+              first < elapsed - 0.5,
+              f"first chunk at {first:.2f}s, command took {elapsed:.2f}s")
+        check("bash: the chunks are in order",
+              "".join(t for _, _, t in seen).strip()
+              == "one\ntwo\nthree", repr("".join(t for _, _, t in seen)))
+        check("bash: stdout is tagged stdout",
+              all(s == "stdout" for _, s, _ in seen),
+              str({s for _, s, _ in seen}))
+
+    # stderr is a separate stream, and it is not merged into stdout.
+    seen.clear()
+    cfg._shell_sink = sink  # type: ignore[attr-defined]
+    result = tools.execute(
+        "bash", {"command": "echo out; echo err >&2"}, cfg)
+    streams = {s for _, s, _ in seen}
+    check("bash: stderr is tagged stderr", "stderr" in streams, str(streams))
+    check("bash: the tool result still merges both",
+          "out" in result.output and "err" in result.output, result.output)
+
+    # No sink is the TUI's case: the command behaves exactly as it did.
+    cfg._shell_sink = None  # type: ignore[attr-defined]
+    plain = tools.execute("bash", {"command": "echo plain"}, cfg)
+    check("bash: a command with no sink still works",
+          plain.output.strip() == "plain" and not plain.is_error,
+          plain.output)
+
+
+def test_bash_timeout_kills_the_group() -> None:
+    """A timed-out command is killed with its children, not just its shell.
+
+    ``proc.kill()`` signals the shell and leaves a ``feroxbuster`` started
+    through ``sh -c`` running — and holding the pipe open, which is how a
+    timed-out command becomes a hung reader thread.
+    """
+    import time
+
+    from zimzilla import tools
+    from zimzilla.config import Config
+
+    cfg = Config.from_env(workdir=ROOT)
+    started = time.monotonic()
+    result = tools.execute(
+        "bash",
+        {"command": "echo started; sleep 30 & sleep 30 & sleep 30", "timeout": 2},
+        cfg)
+    elapsed = time.monotonic() - started
+    check("bash: a timeout is reported as one",
+          result.meta.get("timeout") is True, str(result.meta))
+    check("bash: a timeout is an error", result.is_error is True)
+    check("bash: the timeout is honoured, not waited out",
+          elapsed < 8, f"took {elapsed:.1f}s")
+    check("bash: the partial output is kept",
+          "started" in result.output, result.output[:80])
+    check("bash: the timeout is named in the output",
+          "[timeout after 2s]" in result.output, result.output[:80])
+
+
+def test_shell_stream_events() -> None:
+    """The harness turns a bash call into shell_start / shell_output / shell_done.
+
+    Driven through the real ``_note_event`` path, so what is asserted is the
+    contract the browser relies on: the pane opens on the command, the output
+    arrives while it runs, and the exit code is the tool's own.
+    """
+    from zimzilla import tools
+    from zimzilla.config import Config
+    from zimzilla.web.bus import EventBus
+    from zimzilla.web.harness import WebHarness
+
+    async def run() -> None:
+        cfg = Config.from_env(workdir=ROOT)
+        bus = EventBus(tick=0.02)
+        bus.start()
+        harness = WebHarness(cfg, bus)
+        session = harness.session()
+        sub = bus.subscribe(session.uid)
+        harness.attach_shell(session)
+
+        command = "echo alpha; sleep 0.3; echo beta"
+        harness._note_event(session, {  # noqa: SLF001 - the contract under test
+            "type": "tool_call", "name": "bash",
+            "args": {"command": command}, "id": "t1",
+        })
+        result = await asyncio.to_thread(
+            tools.execute, "bash", {"command": command}, session.cfg)
+        harness._note_event(session, {  # noqa: SLF001
+            "type": "tool_result", "name": "bash", "id": "t1",
+            "args": {"command": command}, "output": result.output,
+            "is_error": result.is_error, "meta": result.meta, "diff": None,
+        })
+        await asyncio.sleep(0.1)
+
+        frames = []
+        while not sub.queue.empty():
+            frames.append(sub.queue.get_nowait()[1])
+        types = [f.get("type") for f in frames]
+        check("shell: a bash call opens a stream", "shell_start" in types,
+              str(types))
+        check("shell: the output arrives as shell_output",
+              "shell_output" in types, str(types))
+        check("shell: the command closes with shell_done",
+              "shell_done" in types, str(types))
+        check("shell: the order is start, output, done",
+              types.index("shell_start") < types.index("shell_output")
+              < types.index("shell_done"), str(types))
+
+        start = next(f for f in frames if f.get("type") == "shell_start")
+        check("shell: the start event carries the command",
+              start.get("command") == command, str(start.get("command")))
+        check("shell: the start event carries an id", bool(start.get("id")))
+
+        text = "".join(f.get("text", "") for f in frames
+                       if f.get("type") == "shell_output")
+        check("shell: every line of output reached the bus",
+              "alpha" in text and "beta" in text, repr(text))
+
+        done = next(f for f in frames if f.get("type") == "shell_done")
+        check("shell: the done event carries the exit code",
+              done.get("exit") == 0, str(done.get("exit")))
+        check("shell: the done event carries the duration",
+              isinstance(done.get("seconds"), (int, float)),
+              str(done.get("seconds")))
+
+        # The snapshot is what a tab paints itself from when it opens mid-scan.
+        snap = harness.shells_snapshot(session)
+        check("shell: the snapshot has the shell", len(snap) == 1, str(len(snap)))
+        if snap:
+            check("shell: the snapshot carries the command",
+                  snap[0].get("command") == command)
+            check("shell: the snapshot carries the output",
+                  "alpha" in snap[0].get("stdout", ""), snap[0].get("stdout", ""))
+            check("shell: the snapshot says it is finished",
+                  snap[0].get("running") is False)
+            check("shell: the snapshot carries the exit code",
+                  snap[0].get("exit") == 0, str(snap[0].get("exit")))
+
+        # The state payload carries the shells, so a cold tab paints them.
+        payload = harness.state_payload()
+        check("shell: the state payload carries the shells",
+              isinstance(payload.get("shells"), list)
+              and len(payload["shells"]) == 1,
+              str(len(payload.get("shells") or [])))
+
+        # A denied call still closes its stream: the pane must not spin for
+        # ever on a command that never ran.
+        harness._note_event(session, {  # noqa: SLF001
+            "type": "tool_call", "name": "bash",
+            "args": {"command": "rm -rf /"}, "id": "t2",
+        })
+        harness._note_event(session, {  # noqa: SLF001
+            "type": "tool_result", "name": "bash", "id": "t2",
+            "args": {"command": "rm -rf /"}, "output": "denied",
+            "is_error": True, "meta": {"denied": True}, "diff": None,
+        })
+        await asyncio.sleep(0.05)
+        frames = []
+        while not sub.queue.empty():
+            frames.append(sub.queue.get_nowait()[1])
+        done = [f for f in frames if f.get("type") == "shell_done"]
+        check("shell: a denied call still closes its stream", bool(done),
+              str([f.get("type") for f in frames]))
+        check("shell: a denied call is marked denied",
+              bool(done) and done[-1].get("denied") is True,
+              str(done[-1] if done else None))
+        check("shell: a denied call leaves no live stream",
+              harness._live_shell(session) is None)  # noqa: SLF001
+
+        # The sink is detached when the command ends, so a later bash call
+        # cannot feed a finished stream.
+        check("shell: the sink is detached after the command",
+              getattr(session.cfg, "_shell_sink", None) is None,
+              str(getattr(session.cfg, "_shell_sink", None)))
+
+        # A cancelled turn never delivers the tool_result of the command it
+        # was in the middle of, so the pane would spin for ever. The cancel
+        # closes the stream itself.
+        harness._note_event(session, {  # noqa: SLF001
+            "type": "tool_call", "name": "bash",
+            "args": {"command": "sleep 60"}, "id": "t3",
+        })
+        check("shell: a running command is live before the cancel",
+              harness._live_shell(session) is not None)  # noqa: SLF001
+        harness.cancel_turn(session)
+        await asyncio.sleep(0.05)
+        frames = []
+        while not sub.queue.empty():
+            frames.append(sub.queue.get_nowait()[1])
+        done = [f for f in frames if f.get("type") == "shell_done"]
+        check("shell: a cancel closes the running stream", bool(done),
+              str([f.get("type") for f in frames]))
+        check("shell: a cancelled stream is marked cancelled",
+              bool(done) and done[-1].get("cancelled") is True,
+              str(done[-1] if done else None))
+        check("shell: a cancel leaves no live stream",
+              harness._live_shell(session) is None)  # noqa: SLF001
+
+        await bus.stop()
+
+    asyncio.run(run())
+
+
+def test_shell_history_is_bounded() -> None:
+    """A long engagement does not grow the shell list without bound."""
+    from zimzilla.config import Config
+    from zimzilla.web.bus import EventBus
+    from zimzilla.web.harness import SHELL_HISTORY, WebHarness
+
+    cfg = Config.from_env(workdir=ROOT)
+    harness = WebHarness(cfg, EventBus())
+    session = harness.session()
+    harness.attach_shell(session)
+    for i in range(SHELL_HISTORY + 8):
+        stream = harness.shell_begin(session, f"echo {i}")
+        harness.shell_finish(session, stream, 0)
+    snap = harness.shells_snapshot(session)
+    check("shell: the history is capped", len(snap) == SHELL_HISTORY,
+          f"got {len(snap)}")
+    check("shell: the newest shell is kept",
+          snap and snap[-1]["command"] == f"echo {SHELL_HISTORY + 7}",
+          snap[-1]["command"] if snap else "")
+
+
+# ---------------------------------------------------------------------------
 # the workbench: the pentest browser and the RCE shell
 # ---------------------------------------------------------------------------
 
@@ -1392,6 +1733,115 @@ def test_workbench_client() -> None:
           ".tool-card.abandoned" in layout)
 
 
+def test_terminal_client() -> None:
+    """The client half of the live terminal.
+
+    The backend streams a bash call's output; this is the half that has to
+    paint it. The assertions are the load-bearing lines: the pop-up exists, the
+    three events are handled, the output is written as text and never as HTML,
+    and the snapshot replays so a tab that opens mid-scan shows the scan.
+    """
+    static = ROOT / "zimzilla" / "web" / "static"
+    html = (static / "index.html").read_text()
+    main = (static / "js" / "main.js").read_text()
+    term = (static / "js" / "term.js").read_text()
+    layout = (static / "css" / "layout.css").read_text()
+    anim = (static / "css" / "anim.css").read_text()
+
+    check("client: the terminal module exists", (static / "js" / "term.js").is_file())
+    check("client: the page has the terminal pop-up",
+          'id="term"' in html and 'id="term-body"' in html)
+    check("client: the terminal has a title, a count and a footer",
+          'id="term-label"' in html and 'id="term-count"' in html
+          and 'id="term-foot"' in html)
+    check("client: the terminal can be minimised and closed",
+          'id="term-min"' in html and 'id="term-close"' in html)
+    check("client: the topbar has a terminal button",
+          'id="btn-term"' in html)
+    check("client: the terminal button is cached in the element map",
+          "'btn-term'" in (static / "js" / "render.js").read_text())
+
+    check("client: the terminal module is loaded",
+          "import * as T from './term.js'" in main)
+    check("client: the terminal elements are cached",
+          "T.cacheTermElements()" in main)
+    check("client: the shell_start event is handled",
+          "case 'shell_start':" in main and "T.shellStart(msg)" in main)
+    check("client: the shell_output event is handled",
+          "case 'shell_output':" in main and "T.shellOutput(msg)" in main)
+    check("client: the shell_done event is handled",
+          "case 'shell_done':" in main and "T.shellDone(msg)" in main)
+    check("client: the snapshot's shells are replayed",
+          "if (s.shells) T.renderShells(s.shells)" in main)
+    check("client: a session switch clears the terminal",
+          "T.resetTerm()" in main)
+    check("client: the terminal button toggles the pop-up",
+          "T.toggleTerm()" in main)
+    check("client: the minimise button is wired",
+          "T.getTermEl('term-min').onclick" in main)
+    check("client: the close button is wired",
+          "T.getTermEl('term-close').onclick" in main)
+
+    # The output is arbitrary bytes from a target. `innerHTML` on it is an XSS
+    # with the operator's own session behind it.
+    check("term: the output is written as a text node",
+          "document.createTextNode(text)" in term)
+    check("term: the output is never written as HTML",
+          "innerHTML = text" not in term and "innerHTML += text" not in term)
+    check("term: the output box is a <pre>",
+          "document.createElement('pre')" in term)
+    check("term: the box is capped at the tail",
+          "MAX_LINES" in term and "out.removeChild(first)" in term)
+    check("term: the pane opens on a new command",
+          "export function shellStart" in term and "openTerm()" in term)
+    check("term: the pane follows the tail only when already at the bottom",
+          "scrollHeight - body.scrollTop - body.clientHeight" in term)
+    check("term: the exit code is shown as a badge",
+          "exit ${code}" in term)
+    check("term: a failed command is marked",
+          "term-badge" in term and "failed" in term)
+    check("term: a denied command is marked",
+          "denied" in term and "not run" in term)
+    check("term: a timeout is marked",
+          "timeout" in term)
+    check("term: a cancelled command is marked",
+          "cancelled" in term and "shell.cancelled" in term)
+    check("term: the tab strip is built per command",
+          "export function showShell" in term and "term-tab" in term)
+    check("term: the tab strip is hidden for a single command",
+          "if (list.length < 2)" in term)
+    check("term: the snapshot replays the output",
+          "export function renderShells" in term
+          and "appendText(entry, shell.stdout)" in term)
+    check("term: the snapshot replays stderr too",
+          "appendText(entry, shell.stderr)" in term)
+    check("term: a running snapshot opens the pane",
+          "if (anyRunning) openTerm()" in term)
+    check("term: a session switch clears the shells",
+          "export function resetTerm" in term and "shells.clear()" in term)
+    check("term: minimise keeps the command running",
+          "export function minimiseTerm" in term
+          and "classList.toggle('min')" in term)
+
+    # The CSS: a pop-up, not a drawer — it must not take the transcript's
+    # width the way the workbench does.
+    check("css: the terminal is a floating pop-up",
+          ".term {" in layout and "position: fixed" in layout)
+    check("css: the terminal is centred",
+          "transform: translateX(-50%)" in layout)
+    check("css: the terminal does not dock the body",
+          ".term-open" not in layout or "margin-right" not in
+          layout.split(".term {")[1].split("}")[0])
+    check("css: a minimised terminal is a title bar",
+          ".term.min { max-height: 34px; }" in layout)
+    check("css: the output wraps rather than scrolling sideways",
+          "white-space: pre-wrap" in layout)
+    check("css: the terminal has its keyframe",
+          "@keyframes term-in" in anim)
+    check("css: the keyframe carries the centring transform",
+          "translate(-50%, 16px)" in anim)
+
+
 # ---------------------------------------------------------------------------
 
 def main() -> int:
@@ -1400,6 +1850,7 @@ def main() -> int:
         test_bus_preserves_order,
         test_bus_backpressure,
         test_bus_fanout,
+        test_bus_coalesces_shell_output,
         test_serialiser,
         test_harness_state,
         test_harness_reload,
@@ -1412,11 +1863,16 @@ def main() -> int:
         test_client_files,
         test_cli_flag,
         test_requirements,
+        test_bash_streams,
+        test_bash_timeout_kills_the_group,
+        test_shell_stream_events,
+        test_shell_history_is_bounded,
         test_pane_snapshots,
         test_pane_ops,
         test_pane_events_reach_the_bus,
         test_shot_route,
         test_workbench_client,
+        test_terminal_client,
     ]
     for fn in tests:
         try:

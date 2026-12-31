@@ -47,6 +47,38 @@ TICK_SECONDS = 0.033
 #: line to add and cannot be forgotten in two places.
 COALESCED = frozenset({"text_delta", "reasoning_delta"})
 
+
+def coalesce_key(event: dict) -> str | None:
+    """The buffer key an event coalesces under, or None if it must not.
+
+    A text delta merges with the next text delta because the client appends
+    them to one buffer and the order is the only thing that matters. A shell's
+    output is the same shape — but a session can have more than one stream
+    (stdout and stderr) and more than one command, so the key has to carry
+    both. Merging a command's stderr into its stdout would lose the only thing
+    that tells them apart.
+    """
+    etype = event.get("type")
+    if etype in COALESCED:
+        return str(etype)
+    if etype == "shell_output":
+        return f"shell_output:{event.get('id', '')}:{event.get('stream', '')}"
+    return None
+
+
+def _frame_for(key: str, text: str) -> dict:
+    """The frame a coalesced buffer flushes as.
+
+    The inverse of :func:`coalesce_key`: the key carries the event type and,
+    for a shell stream, which command and which pipe the text came from. The
+    client needs all three to paint the line in the right terminal.
+    """
+    if key.startswith("shell_output:"):
+        _, ident, stream = key.split(":", 2)
+        return {"type": "shell_output", "id": ident, "stream": stream,
+                "text": text}
+    return {"type": key, "text": text}
+
 #: How many events a subscriber may fall behind before deltas start being
 #: dropped. 512 is roughly ten seconds of a busy turn at 30 fps — far more
 #: than a healthy tab ever holds, small enough that a dead one is bounded.
@@ -214,10 +246,10 @@ class EventBus:
     def _publish_now(self, uid: int, event: dict) -> None:
         """The loop-thread half of :meth:`publish`."""
         self.published += 1
-        etype = event.get("type")
-        if etype in COALESCED:
+        key = coalesce_key(event)
+        if key is not None:
             buf = self._pending.setdefault(uid, {})
-            buf[etype] = buf.get(etype, "") + str(event.get("text") or "")
+            buf[key] = buf.get(key, "") + str(event.get("text") or "")
             return
         # Not a delta: flush what came before it so the order the model
         # produced is the order the browser paints.
@@ -237,11 +269,11 @@ class EventBus:
         buf = self._pending.pop(uid, None)
         if not buf:
             return
-        for etype, text in buf.items():
+        for key, text in buf.items():
             if not text:
                 continue
             self.flushed += 1
-            self._dispatch(uid, "delta", {"type": etype, "text": text})
+            self._dispatch(uid, "delta", _frame_for(key, text))
 
     async def _ticker(self) -> None:
         """Flush every session's buffer on a fixed cadence."""

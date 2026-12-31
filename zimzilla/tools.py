@@ -25,13 +25,16 @@ Every result carries ``meta["rce_pane"]``, which is how the pane opens.
 
 from __future__ import annotations
 
+import codecs
 import difflib
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1770,6 +1773,117 @@ def _truncate(text: str, limit: int) -> str:
 
 # ---- bash -----------------------------------------------------------------
 
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill *proc* and everything it spawned.
+
+    ``proc.kill()`` signals the shell and leaves its children running — a
+    ``feroxbuster`` started through ``sh -c`` survives its parent and keeps
+    the pipe open, which is how a timed-out command becomes a hung reader
+    thread. The process group is the unit that actually stops the work.
+    """
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _run_shell(command: str, cwd: str, timeout: int, sink=None):
+    """Run *command*, streaming its output to *sink* as it arrives.
+
+    Returns ``(stdout, stderr, returncode, timed_out)``.
+
+    ``subprocess.run(capture_output=True)`` is the obvious way to run a
+    command and the wrong one here: it buffers everything until the process
+    exits, so a two-minute feroxbuster scan is two minutes of a blank screen
+    followed by a wall of text. The operator asked to watch the scan, so the
+    pipes are read as they fill.
+
+    Two reader threads rather than a selector: ``select`` on a pipe is
+    POSIX-only and this harness runs on macOS too, and a thread per stream is
+    the same shape the rest of the codebase already uses for blocking work.
+    The sink is called from those threads, so it must be thread-safe — the
+    web harness's is, and the TUI passes none.
+    """
+    try:
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+            start_new_session=True,
+        )
+    except OSError as e:
+        return "", f"{type(e).__name__}: {e}", 1, False
+
+    buckets: dict[str, list[str]] = {"stdout": [], "stderr": []}
+
+    def pump(pipe, name: str) -> None:
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        try:
+            while True:
+                chunk = os.read(pipe.fileno(), 4096)
+                if not chunk:
+                    break
+                text = decoder.decode(chunk)
+                if not text:
+                    continue
+                buckets[name].append(text)
+                if sink is not None:
+                    try:
+                        sink(name, text)
+                    except Exception:  # noqa: BLE001 - a broken sink must not
+                        pass                # kill the command it is watching
+        except (OSError, ValueError):
+            pass
+        finally:
+            tail = decoder.decode(b"", True)
+            if tail:
+                buckets[name].append(tail)
+                if sink is not None:
+                    try:
+                        sink(name, tail)
+                    except Exception:  # noqa: BLE001
+                        pass
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    threads = [
+        threading.Thread(target=pump, args=(proc.stdout, "stdout"),
+                         name="zim-bash-out", daemon=True),
+        threading.Thread(target=pump, args=(proc.stderr, "stderr"),
+                         name="zim-bash-err", daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_tree(proc)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:  # pragma: no cover - SIGKILL landed
+            pass
+
+    # The pipes close when the process (and its group) is gone, so the readers
+    # hit EOF on their own. The join is bounded anyway: a grandchild that
+    # escaped the group would otherwise hold this thread for ever.
+    for thread in threads:
+        thread.join(timeout=5)
+
+    return ("".join(buckets["stdout"]), "".join(buckets["stderr"]),
+            proc.returncode, timed_out)
+
+
 def _tool_bash(args: dict, cfg) -> ToolResult:
     command = _text(args.get("command", ""))
     if not command.strip():
@@ -1798,26 +1912,22 @@ def _tool_bash(args: dict, cfg) -> ToolResult:
                 meta={"blocked": True},
             )
 
-    try:
-        proc = subprocess.run(
-            command,
-            shell=True,
-            cwd=str(cfg.workdir),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            errors="replace",
-        )
-    except subprocess.TimeoutExpired as e:
-        partial = (e.stdout or "") + (e.stderr or "")
+    # The live terminal. The web harness attaches a sink to the session's
+    # config; the TUI attaches none, and a command with no sink behaves
+    # exactly as it always did — the output is still read incrementally, it
+    # just has nowhere to go until the command finishes.
+    sink = getattr(cfg, "_shell_sink", None)
+    out, err, code, timed_out = _run_shell(
+        command, str(cfg.workdir), timeout, sink)
+
+    if timed_out:
+        partial = out + err
         return ToolResult(
             _truncate(f"[timeout after {timeout}s]\n{partial}", cfg.max_output_chars),
             is_error=True,
             meta={"exit": None, "timeout": True},
         )
 
-    out = proc.stdout or ""
-    err = proc.stderr or ""
     combined = out
     if err:
         combined += ("\n" if out else "") + "[stderr]\n" + err
@@ -1826,8 +1936,8 @@ def _tool_bash(args: dict, cfg) -> ToolResult:
     combined = _truncate(combined, cfg.max_output_chars)
     return ToolResult(
         combined,
-        is_error=proc.returncode != 0,
-        meta={"exit": proc.returncode, "timeout": False},
+        is_error=code != 0,
+        meta={"exit": code, "timeout": False},
     )
 
 

@@ -81,7 +81,7 @@ export function cacheElements() {
     'perm-modal', 'perm-tool', 'perm-radius',
     'perm-body', 'perm-yes', 'perm-no', 'perm-always',
     'palette', 'palette-input', 'palette-list',
-    'stage-state', 'pulse-dot', 'brand-ver', 'rain',
+    'stage-state', 'pulse-dot', 'brand-ver', 'rain', 'btn-term',
   ];
   for (const id of ids) el[id] = $(id);
   return el;

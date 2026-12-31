@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -48,6 +49,107 @@ from .bus import EventBus
 #: closed mid-prompt would otherwise leave the turn hanging forever, and a
 #: hanging turn holds the session's task open.
 PERMISSION_TIMEOUT = 300.0
+
+#: How many finished shells a session keeps for the terminal pane. A turn can
+#: run dozens of commands; the pane shows the newest few and the rest are
+#: history the operator has already read.
+SHELL_HISTORY = 12
+
+#: The most output one shell keeps in memory for a replay. A command that
+#: prints a hundred megabytes is a command whose tail is the only part anyone
+#: reads, and an unbounded buffer is a memory leak with a slow fuse.
+SHELL_BUFFER_CHARS = 200_000
+
+
+class ShellStream:
+    """One ``bash`` call, as the terminal pane sees it.
+
+    The tool layer calls :meth:`feed` from its reader threads as the command
+    prints. This object turns that into bus events — coalesced by the bus, so
+    a command that prints a line every millisecond does not become a thousand
+    WebSocket frames a second.
+
+    It is also the *record*: the pane replays from :meth:`public` when a tab
+    opens mid-command, so a reload does not lose the scan that is running.
+    """
+
+    def __init__(self, ident: str, command: str, session, harness) -> None:
+        self.id = ident
+        self.command = command
+        self.session = session
+        self.harness = harness
+        self.started = time.time()
+        self.finished = 0.0
+        self.exit: int | None = None
+        self.timed_out = False
+        self.denied = False
+        self.cancelled = False
+        self.running = True
+        #: stream name -> the text so far, for the replay
+        self.buffers: dict[str, list[str]] = {"stdout": [], "stderr": []}
+        self._sizes = {"stdout": 0, "stderr": 0}
+        self._lock = threading.Lock()
+
+    # ---- the tool layer's side -------------------------------------------
+    def feed(self, stream: str, text: str) -> None:
+        """One chunk of output, from a reader thread."""
+        if not text:
+            return
+        with self._lock:
+            if not self.running:
+                return
+            self.buffers.setdefault(stream, []).append(text)
+            self._sizes[stream] = self._sizes.get(stream, 0) + len(text)
+            # Trim from the front once the buffer is over the cap. The tail is
+            # what the operator is reading; the head is what they scrolled
+            # past. Dropping it here rather than at the end is what keeps a
+            # long scan from growing without bound while it runs.
+            while self._sizes[stream] > SHELL_BUFFER_CHARS and len(
+                    self.buffers[stream]) > 1:
+                dropped = self.buffers[stream].pop(0)
+                self._sizes[stream] -= len(dropped)
+        self.harness.publish(self.session, {
+            "type": "shell_output", "id": self.id, "stream": stream,
+            "text": text,
+        })
+
+    def finish(self, exit_code: int | None, timed_out: bool = False,
+               denied: bool = False, cancelled: bool = False) -> None:
+        """The command is over. One event, and the pane stops its spinner."""
+        with self._lock:
+            if not self.running:
+                return
+            self.running = False
+            self.exit = exit_code
+            self.timed_out = bool(timed_out)
+            self.denied = bool(denied)
+            self.cancelled = bool(cancelled)
+            self.finished = time.time()
+        self.harness.publish(self.session, {
+            "type": "shell_done", "id": self.id, "exit": exit_code,
+            "timeout": bool(timed_out), "denied": bool(denied),
+            "cancelled": bool(cancelled),
+            "seconds": round(self.finished - self.started, 2),
+        })
+
+    # ---- the pane's side --------------------------------------------------
+    def public(self) -> dict:
+        """The shell as data, for a pane that is opening or reloading."""
+        with self._lock:
+            return {
+                "id": self.id,
+                "command": self.command,
+                "running": self.running,
+                "exit": self.exit,
+                "timeout": self.timed_out,
+                "denied": self.denied,
+                "cancelled": self.cancelled,
+                "started": self.started,
+                "seconds": (round(self.finished - self.started, 2)
+                            if self.finished else 0.0),
+                "stdout": "".join(self.buffers.get("stdout", ())),
+                "stderr": "".join(self.buffers.get("stderr", ())),
+            }
 
 
 def palette_dict(p: Palette) -> dict:
@@ -240,6 +342,9 @@ class WebHarness:
             # drawer. Both are cheap: neither touches Playwright or a socket.
             "pentest": self.pentest_snapshot(active),
             "rce": self.rce_snapshot(active),
+            # The live terminal: every bash call this session has run, with
+            # its output so far. A tab that opens mid-scan paints the scan.
+            "shells": self.shells_snapshot(active),
         }
 
     # ---- publishing -------------------------------------------------------
@@ -345,6 +450,7 @@ class WebHarness:
         # makes a ``pb_act`` or an ``rce_exec`` visible in the browser while it
         # is happening rather than after the turn ends.
         self.attach_panes(session)
+        self.attach_shell(session)
         self.publish(session, {"type": "turn_start",
                                "turn": session.agent.turn_count + 1,
                                "text": text})
@@ -381,10 +487,37 @@ class WebHarness:
         etype = ev.get("type")
         if etype == "usage":
             session.last_call_input = int(ev.get("context") or 0)
+        elif etype == "tool_call" and ev.get("name") == "bash":
+            # The command is about to run. Opening the stream here — before the
+            # tool executes — is what makes the terminal pane show the command
+            # while it is running rather than after it finished.
+            args = ev.get("args") or {}
+            self.shell_begin(session, str(args.get("command") or ""))
+        elif etype == "tool_result" and ev.get("name") == "bash":
+            # The command is over. The exit code is the tool's own, so the pane
+            # and the model agree about whether it worked. A call that never
+            # ran — denied, mode-blocked, refused by the scope guard — still
+            # gets its shell closed, or the pane would spin for ever on a
+            # command that is not running.
+            meta = ev.get("meta") or {}
+            stream = self._live_shell(session)
+            if stream is not None:
+                denied = bool(meta.get("denied") or meta.get("mode_denied")
+                              or meta.get("blocked"))
+                self.shell_finish(session, stream, meta.get("exit"),
+                                  bool(meta.get("timeout")), denied)
         elif etype == "tool_result" and ev.get("name") in (
                 "todo_set", "todo_note", "todo_recall"):
             self.publish(session, {"type": "todos",
                                    "todos": list(session.agent.todos)})
+
+    def _live_shell(self, session) -> ShellStream | None:
+        """The shell that is still running, if there is one."""
+        shells = getattr(session, "shells", None) or []
+        for stream in reversed(shells):
+            if stream.running:
+                return stream
+        return None
 
     def cancel_turn(self, session) -> None:
         session.cancelled = True
@@ -394,6 +527,14 @@ class WebHarness:
         stop = self._hunt_stops.get(session.uid)
         if stop is not None:
             stop.set()
+        # A cancelled turn never delivers the tool_result of the command it was
+        # in the middle of, so the terminal would spin on a command that is no
+        # longer running. Close the stream here — the same reason the TUI
+        # abandons its running tool card on a cancel.
+        stream = self._live_shell(session)
+        if stream is not None:
+            self.shell_finish(session, stream, None, timed_out=False,
+                              denied=False, cancelled=True)
 
     # ---- sessions ---------------------------------------------------------
     def new_session(self, name: str = "") -> dict:
@@ -672,6 +813,61 @@ class WebHarness:
                 manager.subscribe(on_rce)
             except Exception:  # noqa: BLE001
                 setattr(manager, "_web_hooked", False)
+
+    # ---- the live terminal ------------------------------------------------
+    #
+    # The model runs `feroxbuster` and the operator wants to watch it, not read
+    # about it afterwards. The tool layer reads the command's pipes as they
+    # fill and hands each chunk to a sink; this is the sink. It turns the chunk
+    # into a bus event, so the browser paints the line the moment the command
+    # printed it — the same contract the pentest and RCE journals have, for the
+    # same reason.
+
+    def attach_shell(self, session) -> None:
+        """Make sure *session* has a shell list and a sink slot.
+
+        Idempotent. The sink itself is installed by :meth:`shell_begin` — it is
+        the running command's own ``feed`` method, so there is no ambiguity
+        about which stream a chunk belongs to even if two commands somehow
+        overlapped.
+        """
+        if getattr(session, "shells", None) is None:
+            session.shells = []
+        if not hasattr(session, "shell_lock"):
+            session.shell_lock = threading.Lock()
+
+    def shell_begin(self, session, command: str) -> ShellStream:
+        """A ``bash`` call is starting. Returns the stream the sink feeds."""
+        self.attach_shell(session)
+        ident = uuid.uuid4().hex[:8]
+        stream = ShellStream(ident, command, session, self)
+        with session.shell_lock:
+            session.shells.append(stream)
+            # Keep the tail: a long engagement runs hundreds of commands and
+            # the pane shows the newest few.
+            while len(session.shells) > SHELL_HISTORY:
+                session.shells.pop(0)
+        # The tool layer reads this at the moment the command runs, so a
+        # session that has never had a turn has no sink and behaves exactly as
+        # it did before this existed.
+        session.cfg._shell_sink = stream.feed  # type: ignore[attr-defined]
+        self.publish(session, {"type": "shell_start", "id": ident,
+                               "command": command,
+                               "started": stream.started})
+        return stream
+
+    def shell_finish(self, session, stream: ShellStream, exit_code,
+                     timed_out: bool = False, denied: bool = False,
+                     cancelled: bool = False) -> None:
+        """The command is over. Detach the sink and tell the pane."""
+        stream.finish(exit_code, timed_out, denied, cancelled)
+        if getattr(session.cfg, "_shell_sink", None) == stream.feed:
+            session.cfg._shell_sink = None  # type: ignore[attr-defined]
+
+    def shells_snapshot(self, session) -> list[dict]:
+        """Every shell this session has run, newest last, for a cold tab."""
+        shells = getattr(session, "shells", None) or []
+        return [s.public() for s in shells]
 
     def pentest_act(self, session, action: str, **kw) -> dict:
         """An operator action on the shared browser — a click, a goto, a reload.

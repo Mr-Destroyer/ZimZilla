@@ -60,6 +60,9 @@
       <button class="icon-btn" id="btn-workbench" title="the workbench — pentest browser and RCE" aria-label="workbench">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18M8 18v2M16 18v2"/></svg>
       </button>
+      <button class="icon-btn" id="btn-term" title="the live terminal — every command the model runs" aria-label="terminal">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
+      </button>
       <button class="icon-btn" id="btn-theme" title="theme" aria-label="theme">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z"/></svg>
       </button>
@@ -265,6 +268,23 @@
       <button class="ghost-btn" id="rce-run">run</button>
     </div>
   </section>
+</div>
+
+<!-- ── the live terminal: every bash call the model runs, as it runs ─────── -->
+<div id="term" class="term" hidden>
+  <div class="term-head">
+    <div class="term-title">
+      <span class="term-dot" id="term-dot"></span>
+      <span class="term-label" id="term-label">TERMINAL</span>
+      <span class="term-count" id="term-count"></span>
+    </div>
+    <div class="term-actions">
+      <button class="icon-btn small" id="term-min" title="minimise" aria-label="minimise">–</button>
+      <button class="icon-btn small" id="term-close" title="close" aria-label="close">×</button>
+    </div>
+  </div>
+  <div class="term-body" id="term-body"></div>
+  <div class="term-foot" id="term-foot">—</div>
 </div>
 
 <!-- ── the permission modal ─────────────────────────────────────────────── -->

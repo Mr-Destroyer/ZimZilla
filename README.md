@@ -2679,6 +2679,73 @@ every session event; the footer carries the keys.
 
 ---
 
+## The live terminal (`--web`)
+
+The model runs `feroxbuster` and you want to *watch* it, not read about it
+afterwards. In the web front-end every `bash` call opens a terminal pop-up and
+its output appears as the command prints it — line by line, not in one wall of
+text when it exits.
+
+```text
+zimzilla --web
+```
+
+The pop-up floats over the transcript rather than docking beside it, so the
+conversation and the composer stay where they were. It is a terminal, not a
+log:
+
+| Control | Action |
+|---|---|
+| `–` | minimise to a title bar — the command keeps running and the dot keeps saying so |
+| `×` | close the pop-up; the next `bash` call opens it again |
+| a tab in the strip | show that command's output (the strip appears once there is more than one) |
+| the topbar terminal button | reopen the pop-up on the last command |
+
+**Why it streams.** `subprocess.run(capture_output=True)` buffers everything
+until the process exits, so a two-minute scan is two minutes of a blank screen.
+The tool layer reads the command's pipes as they fill and hands each chunk to a
+sink; the harness turns the chunk into a bus event:
+
+```diagram
+  bash tool ──► Popen(stdout=PIPE, stderr=PIPE)
+                   │
+                   ├─ reader thread (stdout) ──┐
+                   └─ reader thread (stderr) ──┤
+                                               ▼
+                                    cfg._shell_sink(stream, text)
+                                               │
+                                               ▼
+                              ShellStream.feed ──► EventBus
+                                                     │  coalesced on the
+                                                     │  33 ms tick, per
+                                                     │  (id, stream)
+                                                     ▼
+                                          shell_output ──► the pop-up
+```
+
+- **Coalesced, not one frame per line.** A scan printing a line every
+  millisecond would otherwise be a thousand WebSocket frames a second. The bus
+  buffers `shell_output` the same way it buffers `text_delta`, keyed by the
+  shell id *and* the stream name — merging a command's stderr into its stdout
+  would lose the only thing that tells them apart.
+- **A record, not just a stream.** The harness keeps each shell's output so
+  far, so a tab that opens mid-scan replays the scan instead of showing an
+  empty box. `state.shells` carries it.
+- **The exit code is the tool's own.** The badge says `exit 0`, `exit 2`,
+  `timeout`, `not run` (denied) or `cancelled`, and the pane and the model
+  agree about whether the command worked.
+- **A timeout kills the process group.** `proc.kill()` signals the shell and
+  leaves a `feroxbuster` started through `sh -c` running — and holding the pipe
+  open, which is how a timed-out command becomes a hung reader thread.
+- **The output is written as a text node, never as HTML.** A command's output
+  is arbitrary bytes from a target; `innerHTML` on it is an XSS with the
+  operator's own session behind it.
+- **The TUI is untouched.** A command with no sink behaves exactly as it always
+  did — the output is still read incrementally, it just has nowhere to go until
+  the command finishes.
+
+---
+
 ## The pentest browser
 
 `/see` and `browse` open a page, look at it once and close the browser. That is
