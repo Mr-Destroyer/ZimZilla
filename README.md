@@ -264,6 +264,10 @@ zimzilla --allow allow.yaml        # declare your targets
 zimzilla --deny out-of-scope.yaml  # hosts that are never touched
 ```
 
+The installer also drops `zim-antseed` on your `PATH` — the shared AntSeed
+gateway client, so any user of the checkout can ask a free model without
+touching a key. See [ANTSEED.md](ANTSEED.md).
+
 ### macOS
 
 ZimZilla runs natively on macOS 12+ — Apple silicon and Intel. There is no
@@ -2177,6 +2181,38 @@ nothing; a request with no `Authorization` header at all comes back 200.
 `/tokenharbour-api-setup`-style commands have nothing to store here, and
 ZimZilla says so rather than pretending.
 
+#### The shared gateway and the `zim-antseed` command
+
+The buyer above is one person's proxy. To let **every user of the project**
+reach the network, run AntSeed's own gateway in front of it — it adds per-key
+spend limits, usage accounting and a console, and it is what the `zim-antseed`
+command talks to:
+
+```sh
+antseed gateway start                              # http://localhost:8379
+antseed gateway settings set-buyer --prefer-free on
+```
+
+| What | Value |
+|:--|:--|
+| Base URL | `http://localhost:8379/v1` |
+| API key | `~/.antseed/zimzilla-key.secret` (mode 600, never printed) |
+| Default model | `~/.antseed/zimzilla-default-model` — a free model |
+| Console | `http://localhost:8379/console` |
+
+```sh
+zim-antseed "explain what a reverse shell is"      # prompt as an argument
+echo "summarise this log" | zim-antseed            # or on stdin
+zim-antseed --list                                 # the free models
+```
+
+It prints the answer, then the model, the seller that served it, the latency
+and the cost — `$0.00` for a free seller. The script lives at
+`scripts/zim-antseed` and `install.sh` symlinks it into `~/.local/bin`, so it
+is on `PATH` for every user of the checkout. Full detail, including how to add
+funds (USDC on Base, or a card via the console), is in
+[ANTSEED.md](ANTSEED.md).
+
 The catalog is public and changes constantly, so look before you switch:
 
 ```
@@ -2415,6 +2451,7 @@ startup and then ignored. Rename it to `allow.yaml` or `out-of-scope.yaml`.
 | `/gemini-models` | the live catalog — what the free tier can actually call |
 | `/zim-antseed` | switch upstream to AntSeed — the local buyer, free peers, no key |
 | `/antseed-models` | list AntSeed's free models, each with the peer to pin |
+| `zim-antseed "…"` | **shell command** — ask a free model through the shared gateway on `:8379`; prints model, seller, latency, cost |
 | `/logfare-api-setup [key]` | use your own Logfare key; none ships in the repository |
 | `/models [source]` | free models of an upstream — `logfare`, `tokenjuice`, `tokenharbour`, `openrouter`, `unorouter`, `aihubmix`, `beatapi`, `coarena`, `moonmath`, `iteracompute`, `infronai`, `nvidia`, `wandb`, `inferx`, `inferbase`, `gemini`, `flex`, `antseed` |
 | `/zim-source` | show every upstream and its status |

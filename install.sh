@@ -304,6 +304,16 @@ mkdir -p "$BIN_DIR"
 chmod 755 "$BIN_DIR/zimzilla"
 ok "$BIN_DIR/zimzilla"
 
+# zim-antseed — the shared AntSeed gateway client. A symlink, not a copy, so the
+# script in the checkout stays the one source of truth and an update to it is
+# picked up without re-running the installer. It is optional: a machine with no
+# AntSeed gateway still gets the command, and it says so when run.
+if [ -f "$INSTALL_DIR/scripts/zim-antseed" ]; then
+  chmod 755 "$INSTALL_DIR/scripts/zim-antseed"
+  ln -sfn "$INSTALL_DIR/scripts/zim-antseed" "$BIN_DIR/zim-antseed"
+  ok "$BIN_DIR/zim-antseed"
+fi
+
 case ":$PATH:" in
   *":$BIN_DIR:"*) ok "$BIN_DIR is on PATH" ;;
   *)

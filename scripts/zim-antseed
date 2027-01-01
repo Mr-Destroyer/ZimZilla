@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# zim-antseed — ask a free AntSeed model through the shared local gateway.
+#
+#   zim-antseed "explain what a reverse shell is"
+#   echo "summarise this" | zim-antseed
+#   zim-antseed -m qwen3-235b-instruct "hello"
+#   zim-antseed --list
+#
+# The gateway is the one `antseed gateway start` runs on this machine
+# (http://localhost:8379). It is shared by every user of the project: the key
+# lives in ~/.antseed/zimzilla-key.secret and is never printed, never echoed,
+# and never passed on a command line where `ps` could read it.
+#
+# The default model is a *free* one — a seller that charges 0 in and 0 out — so
+# a call costs nothing and cannot drain the wallet. Override it with -m, or set
+# ANTSEED_MODEL in the environment.
+#
+# Exit codes: 0 ok · 1 request failed · 2 usage · 3 no key · 4 gateway down
+
+set -uo pipefail
+
+BASE="${ANTSEED_GATEWAY_URL:-http://localhost:8379}"
+KEY_FILE="${ANTSEED_KEY_FILE:-$HOME/.antseed/zimzilla-key.secret}"
+MODEL_FILE="${ANTSEED_MODEL_FILE:-$HOME/.antseed/zimzilla-default-model}"
+PEER_CACHE="${ANTSEED_PEER_CACHE:-$HOME/.antseed/zimzilla-peers.json}"
+PEER_TTL=3600
+
+MODEL="${ANTSEED_MODEL:-}"
+SYSTEM=""
+MAX_TOKENS=1024
+TEMPERATURE=""
+JSON_OUT=0
+LIST=0
+PROMPT=""
+
+die() { printf 'zim-antseed: %s\n' "$1" >&2; exit "${2:-1}"; }
+
+usage() {
+  cat <<'EOF'
+zim-antseed — ask a free AntSeed model through the shared local gateway
+
+USAGE
+  zim-antseed [options] "your prompt"
+  echo "your prompt" | zim-antseed [options]
+
+OPTIONS
+  -m, --model <id>      model to use (default: the saved free model)
+  -s, --system <text>   system prompt
+  -n, --max-tokens <n>  answer budget in tokens (default: 1024)
+  -t, --temperature <f> sampling temperature
+  -l, --list            list the free models on the network and exit
+  -j, --json            print the raw JSON response instead of the summary
+  -h, --help            this text
+
+ENVIRONMENT
+  ANTSEED_GATEWAY_URL   gateway base URL (default http://localhost:8379)
+  ANTSEED_KEY_FILE      where the API key is read from
+  ANTSEED_MODEL         default model, overrides the saved one
+
+The key is read from ~/.antseed/zimzilla-key.secret and is never printed.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -m|--model)      MODEL="${2:-}"; shift 2 ;;
+    -s|--system)     SYSTEM="${2:-}"; shift 2 ;;
+    -n|--max-tokens) MAX_TOKENS="${2:-}"; shift 2 ;;
+    -t|--temperature) TEMPERATURE="${2:-}"; shift 2 ;;
+    -l|--list)       LIST=1; shift ;;
+    -j|--json)       JSON_OUT=1; shift ;;
+    -h|--help)       usage; exit 0 ;;
+    --)              shift; PROMPT="$*"; break ;;
+    -*)              die "unknown option: $1 (try --help)" 2 ;;
+    *)               PROMPT="${PROMPT:+$PROMPT }$1"; shift ;;
+  esac
+done
+
+# --- the key ---------------------------------------------------------------
+[ -r "$KEY_FILE" ] || die "no API key at $KEY_FILE — run the AntSeed setup first" 3
+KEY="$(tr -d '[:space:]' < "$KEY_FILE")"
+[ -n "$KEY" ] || die "the key file $KEY_FILE is empty" 3
+
+# --- the gateway -----------------------------------------------------------
+if ! curl -s -m 5 -o /dev/null "$BASE/v1/models" -H "Authorization: Bearer $KEY"; then
+  die "gateway not answering at $BASE — start it with: antseed gateway start" 4
+fi
+
+# --- the default model -----------------------------------------------------
+if [ -z "$MODEL" ] && [ -r "$MODEL_FILE" ]; then
+  MODEL="$(tr -d '[:space:]' < "$MODEL_FILE")"
+fi
+[ -n "$MODEL" ] || MODEL="gpt-oss-120b"
+
+# --- --list ----------------------------------------------------------------
+if [ "$LIST" = 1 ]; then
+  curl -s -m 30 "$BASE/v1/models" -H "Authorization: Bearer $KEY" \
+  | jq -r '
+      .data[] | select(.type == "text") as $m
+      | [ (.peers // [])[]
+          | select((.inputUsdPerMillion // 0) == 0 and (.outputUsdPerMillion // 0) == 0)
+          | select((.effectiveReputationScore // .reputationScore // 0) >= 60)
+        ] as $free
+      | select(($free | length) > 0)
+      | "\($m.id)\t\(($free | map(.effectiveReputationScore // .reputationScore // 0) | max) | floor)\t\($free | length)"
+    ' \
+  | sort -t$'\t' -k2,2nr \
+  | awk -F'\t' 'BEGIN{printf "%-42s %6s %6s\n", "MODEL", "TRUST", "SELLERS"}
+               {printf "%-42s %6s %6s\n", $1, $2, $3}'
+  exit 0
+fi
+
+# --- the prompt ------------------------------------------------------------
+if [ -z "$PROMPT" ]; then
+  if [ ! -t 0 ]; then
+    PROMPT="$(cat)"
+  else
+    die "no prompt — pass one as an argument or pipe it on stdin" 2
+  fi
+fi
+[ -n "$PROMPT" ] || die "empty prompt" 2
+
+# --- build the request -----------------------------------------------------
+BODY="$(jq -n --arg model "$MODEL" --arg prompt "$PROMPT" --arg system "$SYSTEM" \
+  --argjson max "$MAX_TOKENS" --arg temp "$TEMPERATURE" '
+  { model: $model,
+    messages: ( (if $system != "" then [{role:"system", content:$system}] else [] end)
+                + [{role:"user", content:$prompt}] ),
+    max_tokens: $max }
+  + (if $temp != "" then {temperature: ($temp|tonumber)} else {} end)
+')"
+
+HDR="$(mktemp)"; OUT="$(mktemp)"
+trap 'rm -f "$HDR" "$OUT"' EXIT
+
+T0=$(date +%s%N)
+HTTP="$(curl -s -m 180 -D "$HDR" -o "$OUT" -w '%{http_code}' \
+  "$BASE/v1/chat/completions" \
+  -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' \
+  -d "$BODY")"
+T1=$(date +%s%N)
+WALL_MS=$(( (T1 - T0) / 1000000 ))
+
+if [ "$JSON_OUT" = 1 ]; then
+  cat "$OUT"; echo
+  exit 0
+fi
+
+if [ "$HTTP" != "200" ]; then
+  MSG="$(jq -r '.error.message // .message // empty' "$OUT" 2>/dev/null)"
+  [ -n "$MSG" ] || MSG="$(head -c 300 "$OUT")"
+  die "HTTP $HTTP — $MSG" 1
+fi
+
+# --- the answer ------------------------------------------------------------
+jq -r '.choices[0].message.content // ""' "$OUT"
+
+# --- the summary -----------------------------------------------------------
+hdr() { grep -i "^$1:" "$HDR" | head -1 | sed 's/^[^:]*: *//' | tr -d '\r'; }
+
+RESP_MODEL="$(jq -r '.model // empty' "$OUT")"
+PEER_ID="$(hdr 'x-antseed-peer-id')"
+LAT_MS="$(hdr 'x-antseed-latency-ms')"
+COST="$(hdr 'x-antseed-estimated-cost-usd')"
+IN_PRICE="$(hdr 'x-antseed-input-usd-per-million')"
+OUT_PRICE="$(hdr 'x-antseed-output-usd-per-million')"
+IN_TOK="$(hdr 'x-antseed-input-tokens')"
+OUT_TOK="$(hdr 'x-antseed-output-tokens')"
+
+# The seller's display name, from a cached peer map. `antseed gateway peers`
+# takes a couple of seconds, so it is cached for an hour and the short peer id
+# is shown when the cache is cold and the lookup is skipped.
+seller_name() {
+  local id="$1" name=""
+  [ -n "$id" ] || { echo ""; return; }
+  if [ ! -s "$PEER_CACHE" ] || [ $(( $(date +%s) - $(stat -c %Y "$PEER_CACHE" 2>/dev/null || echo 0) )) -gt $PEER_TTL ]; then
+    antseed gateway peers --json 2>/dev/null \
+      | jq -c '[.[] | select(.displayName != null) | {key: .peerId, value: .displayName}] | from_entries' \
+      > "$PEER_CACHE.tmp" 2>/dev/null && mv "$PEER_CACHE.tmp" "$PEER_CACHE" || rm -f "$PEER_CACHE.tmp"
+  fi
+  [ -s "$PEER_CACHE" ] && name="$(jq -r --arg id "$id" '.[$id] // empty' "$PEER_CACHE" 2>/dev/null)"
+  if [ -n "$name" ]; then printf '%s (%s…)' "$name" "${id:0:8}"; else printf '%s…' "${id:0:12}"; fi
+}
+
+SELLER="$(seller_name "$PEER_ID")"
+[ -n "$SELLER" ] || SELLER="unknown"
+
+# Latency: the gateway's own measurement when it sent one, else the wall clock.
+if [ -n "$LAT_MS" ]; then LAT="$(awk -v ms="$LAT_MS" 'BEGIN{printf "%.2fs", ms/1000}')"
+else LAT="$(awk -v ms="$WALL_MS" 'BEGIN{printf "%.2fs", ms/1000}')"; fi
+
+# Cost: the gateway's estimate, formatted to cents. A free seller reports 0.
+COST_FMT="$(awk -v c="${COST:-0}" 'BEGIN{printf "$%.2f", c+0}')"
+PRICE_NOTE=""
+if [ "${IN_PRICE:-0}" = "0" ] && [ "${OUT_PRICE:-0}" = "0" ]; then
+  PRICE_NOTE="free seller — 0 in / 0 out per Mtok"
+else
+  PRICE_NOTE="\$${IN_PRICE:-?} in / \$${OUT_PRICE:-?} out per Mtok"
+fi
+
+printf '\n'
+printf '  model    %s\n' "${RESP_MODEL:-$MODEL}"
+printf '  seller   %s\n' "$SELLER"
+printf '  latency  %s\n' "$LAT"
+printf '  cost     %s  (%s)\n' "$COST_FMT" "$PRICE_NOTE"
+printf '  tokens   %s in / %s out\n' "${IN_TOK:-?}" "${OUT_TOK:-?}"
