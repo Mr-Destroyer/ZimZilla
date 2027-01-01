@@ -1331,6 +1331,7 @@ function wire() {
     }
   };
   H.getHuntEl('hunt-close').onclick = () => H.closeHunt();
+  H.getHuntEl('hunt-min').onclick = () => H.toggleMinimised();
   H.getHuntEl('hunt-go').onclick = () => H.startHunt();
   H.getHuntEl('hunt-stop').onclick = () => H.stopHunt();
   H.getHuntEl('hunt-target').addEventListener('keydown', (ev) => {

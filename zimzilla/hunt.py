@@ -1824,18 +1824,46 @@ async def _run_wave(
     return [r for r in gathered if isinstance(r, team_mod.WorkerResult)]
 
 
-async def _collect_text(agent: Agent, prompt: str) -> str:
-    """Run one turn and return only its text, discarding the tool chatter."""
+async def _collect_text(agent: Agent, prompt: str,
+                        stop: asyncio.Event | None = None) -> str:
+    """Run one turn and return only its text, discarding the tool chatter.
+
+    ``stop`` is raced against the turn so the closing summary — the last long
+    model call of a campaign — can be abandoned like any other.
+    """
     parts: list[str] = []
-    async for ev in agent.run_turn(prompt):
+    async for ev in _stream_turn(agent, prompt, _noop_idle, stop=stop):
         if ev.get("type") == "text_delta":
             parts.append(ev.get("text", ""))
     return "".join(parts)
 
 
+async def _noop_idle() -> None:
+    """The idle callback for a turn that has nothing to flush."""
+    return None
+
+
+class _HuntStopped(Exception):
+    """The operator asked the campaign to stop, mid-turn.
+
+    ``_run_wave`` races the stop event against the ten agents and cancels them,
+    so a stop lands the moment it is asked for. Recon and the planner are the
+    two turns that are *not* a wave, and they are the two longest single model
+    calls in a campaign — a planner reads the whole recon, every finding so far
+    and the wave history before it writes a single brief. Without this, a stop
+    pressed during either was ignored until the model finished, which is
+    indistinguishable from a stop button that does nothing: the console said
+    "stopping…" and the harness stayed busy for minutes.
+
+    Raised out of the turn so the stop lands *now*, and caught in ``run_hunt``
+    where the campaign unwinds to its closing ``hunt_end``.
+    """
+
+
 async def _stream_turn(agent: Agent, prompt: str,
                        on_idle: Callable[[], Awaitable[None]],
-                       *, idle: float = STREAM_IDLE_SECONDS):
+                       *, idle: float = STREAM_IDLE_SECONDS,
+                       stop: asyncio.Event | None = None):
     """Yield a turn's events, calling ``on_idle`` when the stream goes quiet.
 
     A turn's prose arrives as ``text_delta`` events, and the consumers below
@@ -1851,16 +1879,31 @@ async def _stream_turn(agent: Agent, prompt: str,
     the caller so the generator can keep the same shape for callers that only
     care about events.
 
+    ``stop`` is the campaign's own stop event, and it is raced against the turn
+    the same way ``_run_wave`` races it against the agents: the moment it is
+    set, the turn is abandoned and ``_HuntStopped`` is raised. A recon or a
+    planner turn is a single model call that can run for minutes, and a stop
+    that waits for it is a stop that does not work.
+
     Nothing here invents content or reorders anything: the only thing that
     changes is *when* prose the model has already produced is handed on.
     """
     agen = agent.run_turn(prompt).__aiter__()
     task: asyncio.Task | None = None
+    stopper: asyncio.Task | None = None
     try:
+        if stop is not None:
+            stopper = asyncio.ensure_future(stop.wait())
         while True:
+            if stop is not None and stop.is_set():
+                raise _HuntStopped()
             if task is None:
                 task = asyncio.ensure_future(agen.__anext__())
-            done, _ = await asyncio.wait({task}, timeout=idle)
+            waiters = {task, stopper} if stopper is not None else {task}
+            done, _ = await asyncio.wait(waiters, timeout=idle,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if stopper is not None and stopper in done:
+                raise _HuntStopped()
             if not done:
                 await on_idle()
                 continue
@@ -1873,6 +1916,8 @@ async def _stream_turn(agent: Agent, prompt: str,
     finally:
         if task is not None and not task.done():
             task.cancel()
+        if stopper is not None and not stopper.done():
+            stopper.cancel()
         aclose = getattr(agen, "aclose", None)
         if aclose is not None:
             try:
@@ -1888,6 +1933,7 @@ async def _collect_text_live(
     run: HuntRun | None = None,
     *,
     prefix: str = "recon",
+    stop: asyncio.Event | None = None,
 ) -> str:
     """Run one turn, reporting what it is doing as it does it.
 
@@ -1923,7 +1969,9 @@ async def _collect_text_live(
 
     # The watchdog, so prose reaches the screen while the model is still
     # thinking rather than at its first tool call — see ``_stream_turn``.
-    async for ev in _stream_turn(agent, prompt, flush):
+    # ``stop`` rides along so a stop pressed during recon or planning lands
+    # now rather than after the model finishes.
+    async for ev in _stream_turn(agent, prompt, flush, stop=stop):
         etype = ev.get("type")
         if etype == "text_delta":
             chunk = ev.get("text", "")
@@ -2089,23 +2137,34 @@ async def run_hunt(
         recon_agent = agent_factory(dataclasses.replace(cfg), can_report=True,
                                     can_hunt_read=False,
                                     tool_hook=kind.interlock)
-        run.recon = await _collect_text_live(
-            recon_agent,
-            kind.recon_prompt.format(target=target, contract=kind.contract),
-            on_event, run=run,
-        )
-        # Written before the event, so the path can ride on it: the UI has the
-        # campaign directory, but only the module knows what the file is called.
-        recon_path = write_recon(run, run.recon)
-        await on_event({"type": "hunt_recon_done", "text": run.recon,
-                        "saved": str(recon_path) if recon_path else ""})
+        recon_stopped = False
+        try:
+            run.recon = await _collect_text_live(
+                recon_agent,
+                kind.recon_prompt.format(target=target, contract=kind.contract),
+                on_event, run=run, stop=run.stop,
+            )
+        except _HuntStopped:
+            # Stopped mid-recon. A half-drawn map is worse than none: the next
+            # campaign would plan against it as though it were complete. Drop
+            # it rather than write it, and let the campaign close with no wave.
+            run.recon = ""
+            recon_stopped = True
+        if not recon_stopped:
+            # Written before the event, so the path can ride on it: the UI has
+            # the campaign directory, but only the module knows what the file
+            # is called.
+            recon_path = write_recon(run, run.recon)
+            await on_event({"type": "hunt_recon_done", "text": run.recon,
+                            "saved": str(recon_path) if recon_path else ""})
 
-        # A recon run can itself turn up something — an exposed debug endpoint,
-        # a stack trace in an error page. Harvest it before the first wave, or
-        # the planner starts out blind to what recon already knew. Anything
-        # recon already published through the tool is deduplicated away here.
-        for f in parse_findings(run.recon, wave=0, agent="recon"):
-            await _report_live(run, f, on_event)
+            # A recon run can itself turn up something — an exposed debug
+            # endpoint, a stack trace in an error page. Harvest it before the
+            # first wave, or the planner starts out blind to what recon already
+            # knew. Anything recon already published through the tool is
+            # deduplicated away here.
+            for f in parse_findings(run.recon, wave=0, agent="recon"):
+                await _report_live(run, f, on_event)
 
     # ---- seed the tracker from what earlier campaigns already confirmed.
     #
@@ -2176,22 +2235,29 @@ async def run_hunt(
         # nothing, so the operator watched a blank screen while the briefs were
         # written. The events go out as `hunt_plan_*` and the wave view feeds
         # them to the planning feed.
-        plan_text = await _collect_text_live(planner, plan_prompt, on_event,
-                                             prefix="plan")
-        roster = team_mod.parse_roster(plan_text, max_agents=wave_size)
+        try:
+            plan_text = await _collect_text_live(planner, plan_prompt, on_event,
+                                                 prefix="plan", stop=run.stop)
+            roster = team_mod.parse_roster(plan_text, max_agents=wave_size)
 
-        # One retry before giving up on the planner. A model that answered in
-        # prose or wrapped the object in a fence it malformed usually gets it
-        # right when told plainly what was wrong, and a real roster is worth
-        # far more than the fixed matrix. Streamed too, so a retry is not a
-        # second unexplained silence.
-        if roster is None or not roster.workers:
-            retry_text = await _collect_text_live(
-                planner, plan_prompt + "\n\n" + PLANNER_RETRY_NUDGE, on_event,
-                prefix="plan")
-            if retry_text.strip():
-                plan_text = retry_text
-                roster = team_mod.parse_roster(retry_text, max_agents=wave_size)
+            # One retry before giving up on the planner. A model that answered
+            # in prose or wrapped the object in a fence it malformed usually
+            # gets it right when told plainly what was wrong, and a real roster
+            # is worth far more than the fixed matrix. Streamed too, so a retry
+            # is not a second unexplained silence.
+            if roster is None or not roster.workers:
+                retry_text = await _collect_text_live(
+                    planner, plan_prompt + "\n\n" + PLANNER_RETRY_NUDGE,
+                    on_event, prefix="plan", stop=run.stop)
+                if retry_text.strip():
+                    plan_text = retry_text
+                    roster = team_mod.parse_roster(retry_text,
+                                                   max_agents=wave_size)
+        except _HuntStopped:
+            # Stopped while the planner was writing the briefs. No briefs, no
+            # wave: the campaign closes here rather than running a wave the
+            # operator already declined.
+            break
 
         fell_back = roster is None or not roster.workers
         if fell_back:
@@ -2290,8 +2356,15 @@ async def run_hunt(
         # ---- the queued summary, run here: between waves nothing else is
         # streaming, so it cannot corrupt the transcript.
         if summary_flag is not None and summary_flag():
-            text = await _collect_text(agent_factory(dataclasses.replace(cfg)),
-                                       summary_prompt(run, kind))
+            try:
+                text = await _collect_text(
+                    agent_factory(dataclasses.replace(cfg)),
+                    summary_prompt(run, kind), stop=run.stop)
+            except _HuntStopped:
+                # Stopped while the closing report was being written. The
+                # findings are already on disk; the report is not worth
+                # holding the harness busy for.
+                break
             path = write_summary(cfg, run, text)
             await on_event({"type": "hunt_summary_done", "path": str(path),
                             "text": text, "wave": wave})

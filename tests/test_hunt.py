@@ -1974,6 +1974,117 @@ async def test_hunt_stops_midwave(wd: Path) -> None:
           events[-1]["type"] if events else "")
 
 
+async def test_hunt_stops_outside_a_wave(wd: Path) -> None:
+    """A stop pressed during recon or planning lands now, not after the model.
+
+    ``_run_wave`` races the stop event against the ten agents, so a stop
+    mid-wave cancels them. Recon and the planner are the two turns that are
+    *not* a wave, and they are the two longest single model calls in a
+    campaign — a planner reads the whole recon, every finding so far and the
+    wave history before it writes one brief.
+
+    Without the race, a stop pressed during either was ignored until the model
+    finished: the console said "stopping…" and the harness stayed busy for
+    minutes, which is a stop button that does nothing. This is the test that
+    would have caught it.
+    """
+    roster = ('{"summary": "s", "workers": ['
+              '{"name": "w1", "brief": "b", "owns": ["o1"]}]}')
+
+    async def _run(phase: str) -> dict:
+        """Stop during *phase* — 'recon' or 'plan' — and time the unwind."""
+        started: list[str] = []
+
+        def factory(cfg, **kw):
+            agent = Agent(cfg, permission_handler=kw.get("permission_handler"),
+                          tool_hook=kw.get("tool_hook"))
+
+            async def fake_stream(max_tokens=None):
+                prompt = agent.messages[-1]["content"] if agent.messages else ""
+                prompt = prompt if isinstance(prompt, str) else ""
+
+                if cfg.mode == "plan":
+                    started.append("plan")
+                    # The planner reasons for a long time before its first
+                    # tool call. This is the window the operator stops in.
+                    yield ({"type": "text_delta", "text": "thinking"}, None)
+                    if phase == "plan":
+                        await asyncio.sleep(30)
+                    yield (None, _Msg([_Blk(type="text", text=roster)]))
+                    return
+                if _RECON_MARK in prompt:
+                    started.append("recon")
+                    yield ({"type": "text_delta", "text": "mapping"}, None)
+                    # Only the phase under test is slow. The other one has to
+                    # finish, or the stopper waits for a phase that never
+                    # starts and the test times out on its own setup.
+                    if phase == "recon":
+                        await asyncio.sleep(30)
+                    yield (None, _Msg([_Blk(type="text", text="recon done")]))
+                    return
+                started.append("worker")
+                yield ({"type": "text_delta", "text": "working"}, None)
+                await asyncio.sleep(30)
+                yield (None, _Msg([_Blk(type="text", text="done")]))
+
+            agent._stream_once = fake_stream
+            return agent
+
+        events: list[dict] = []
+
+        async def on_event(ev):
+            events.append(ev)
+
+        stop = asyncio.Event()
+
+        async def stopper():
+            while phase not in started:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.2)
+            stop.set()
+
+        cfg = _cfg(wd, mode="zim")
+        cfg.state_dir = _state(wd, f"test_hunt_stops_outside_a_wave_{phase}")
+        task = asyncio.create_task(stopper())
+
+        import time as _time
+        t0 = _time.monotonic()
+        run = await asyncio.wait_for(
+            hunt_mod.run_hunt(cfg, "x.test", on_event=on_event,
+                              agent_factory=factory, stop=stop, wave_size=1,
+                              concurrency=1),
+            timeout=8.0,
+        )
+        elapsed = _time.monotonic() - t0
+        await task
+        return {"run": run, "elapsed": elapsed, "events": events,
+                "started": started}
+
+    for phase in ("recon", "plan"):
+        got = await _run(phase)
+        check(f"stop: a stop during {phase} lands now, not after the model",
+              got["elapsed"] < 8.0, f"{got['elapsed']:.2f}s")
+        check(f"stop: the {phase} stop still closes the campaign",
+              bool(got["events"])
+              and got["events"][-1]["type"] == "hunt_end",
+              got["events"][-1]["type"] if got["events"] else "")
+        # No agent ever ran. The wave counter is not the assertion: a stop
+        # during planning lands after `hunt_wave_start` has already announced
+        # the wave, so `run.wave` is 1 — but no brief was written and no
+        # worker was started, which is what "the wave did not run" means.
+        check(f"stop: the {phase} stop starts no agent",
+              "worker" not in got["started"], str(got["started"]))
+        check(f"stop: the {phase} stop records no wave",
+              not got["run"].wave_records, str(got["run"].wave_records))
+
+    # A recon stopped half-way is not a map. Writing it would hand the next
+    # campaign a partial recon to plan against as though it were complete.
+    recon_files = list((_state(wd, "test_hunt_stops_outside_a_wave_recon")
+                        / "hunts" / "x.test").glob("recon-*.md"))
+    check("stop: a stopped recon is not written to disk",
+          not recon_files, str(recon_files))
+
+
 async def test_hunt_summary_flag(wd: Path) -> None:
     """A queued summary runs at the wave boundary, not concurrently."""
     roster = ('{"summary": "s", "workers": ['
@@ -4568,6 +4679,7 @@ async def main() -> int:
         await test_planner_fallback_shows_raw(wd)
         await test_hunt_result_event_carries_args(wd)
         await test_hunt_stops_midwave(wd)
+        await test_hunt_stops_outside_a_wave(wd)
         await test_hunt_summary_flag(wd)
         await test_recon_reports_live(wd)
         await test_campaign_reaches_the_main_agent(wd)

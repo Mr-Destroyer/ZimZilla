@@ -37,7 +37,7 @@ const el = {};
 
 export function cacheHuntElements() {
   const ids = [
-    'hunt', 'hunt-close', 'hunt-target', 'hunt-go', 'hunt-stop',
+    'hunt', 'hunt-close', 'hunt-min', 'hunt-target', 'hunt-go', 'hunt-stop',
     'hunt-fresh', 'hunt-loop', 'hunt-wave', 'hunt-status', 'hunt-dot',
     'hunt-web', 'hunt-web-svg', 'hunt-web-empty', 'hunt-web-meta',
     'hunt-web-toggle',
@@ -115,8 +115,12 @@ export function openHunt(tab) {
   if (tab) showTab(tab);
   el['btn-hunt'].classList.add('active');
   document.documentElement.classList.add('hunt-open');
-  // The web is drawn at whatever size the drawer is, so it has to be redrawn
-  // when the drawer opens — a canvas laid out while hidden has no width.
+  // Opening the console is asking to see it: a minimised console that stays a
+  // strip when the operator clicks the button again is a button that did
+  // nothing.
+  setMinimised(false);
+  // The web is drawn at whatever size the console is, so it has to be redrawn
+  // when the console opens — a canvas laid out while hidden has no width.
   requestAnimationFrame(() => drawWeb());
 }
 
@@ -125,11 +129,38 @@ export function closeHunt() {
   el.hunt.hidden = true;
   el['btn-hunt'].classList.remove('active');
   document.documentElement.classList.remove('hunt-open');
+  document.documentElement.classList.remove('hunt-min');
 }
 
 export function toggleHunt(tab) {
   if (isOpen() && (!tab || tab === activeTab)) closeHunt();
   else openHunt(tab);
+}
+
+/* ── minimised: a strip on the right edge ───────────────────────────────── */
+
+export function isMinimised() {
+  return document.documentElement.classList.contains('hunt-min');
+}
+
+/* The console takes the whole screen, which is right while a wave is running
+ * and wrong the moment the operator wants to read the transcript. Minimising
+ * leaves a 34px strip — the dot still says whether a wave is live — and gives
+ * the body its width back. */
+export function setMinimised(min) {
+  const on = !!min;
+  document.documentElement.classList.toggle('hunt-min', on);
+  if (el['hunt-min']) {
+    el['hunt-min'].textContent = on ? '◂' : '▸';
+    el['hunt-min'].title = on ? 'restore the console' : 'minimise to the side';
+  }
+  // The web is laid out at the console's width, so a strip has no web to draw
+  // and a restored console has to be drawn again.
+  if (!on) requestAnimationFrame(() => drawWeb());
+}
+
+export function toggleMinimised() {
+  setMinimised(!isMinimised());
 }
 
 export function showTab(tab) {
