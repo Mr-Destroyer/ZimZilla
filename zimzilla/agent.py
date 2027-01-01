@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import random
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncContextManager, AsyncIterator, Awaitable, Callable
@@ -81,6 +82,81 @@ _WINDOW_WORDS = (
     # pick another model, when every model on the key is spent.
     "request budget", "budget",
 )
+
+
+def warm_imports() -> None:
+    """Pay the SDK import before the operator's first turn, not during it.
+
+    ``_stream_once`` imports ``anthropic`` at the top of the function, and that
+    import is not cheap: measured on this machine it is 2.2–5.7 seconds, which
+    is most of the wall-clock of a first turn that would otherwise take under a
+    second. The operator sees a ten-second wait on the first message of every
+    session and a fast one on the second, with nothing on screen to explain the
+    difference — the request has not even been sent yet.
+
+    The import is unavoidable: the OpenAI-compatible transport raises
+    ``anthropic`` exceptions on purpose, so ``_friendly_error`` and the retry
+    branches can ``isinstance`` against them, and the Anthropic protocol path
+    needs the SDK itself. What is avoidable is *when* it happens. Both
+    front-ends call this on a worker thread at boot, so the cost lands while
+    the operator is still reading the banner instead of after they press send.
+
+    Two things are warmed, not one. ``anthropic`` itself is the bulk of it, but
+    building the client pulls in the HTTP stack underneath it — ``httpx2``'s
+    transport imports ``httpcore2``, which is another 0.15–0.26s measured on
+    this machine. That cost used to land on the first turn too, because
+    ``Agent.client`` is a lazy property and the first turn is the first thing
+    that touches it. Importing the transport here moves it off the turn path
+    with the rest.
+
+    Never raises: a warm-up that breaks startup would be worse than the wait it
+    removes. A failure here just means the import happens on the turn path as
+    it always did.
+    """
+    try:
+        import anthropic  # noqa: F401
+    except Exception:  # noqa: BLE001 - a warm-up must never break a launch
+        return
+    # The transport under the SDK. Imported separately and guarded separately:
+    # a missing one is not a reason to skip the other, and the SDK's own import
+    # has already succeeded by this point.
+    try:
+        import httpcore2  # noqa: F401
+    except Exception:  # noqa: BLE001 - older SDKs ship plain httpcore
+        try:
+            import httpcore  # noqa: F401
+        except Exception:  # noqa: BLE001
+            pass
+
+
+#: Whether a warm-up thread has already been started in this process. The
+#: import itself is idempotent — Python caches it — but spawning a second
+#: thread to re-do it is not free, and both front-ends plus ``main`` can ask.
+_WARM_STARTED = False
+_WARM_LOCK = threading.Lock()
+
+
+def start_warm_imports() -> None:
+    """Start :func:`warm_imports` on a daemon thread, at most once.
+
+    Called from the top of ``main`` — *before* the launch-time update check,
+    which is a ``git fetch`` that measured 3.2–8.0 seconds on this machine.
+    That ordering is the whole point: the check used to run first, so the SDK
+    import did not even begin until it was over, and the two costs added up
+    instead of overlapping. The operator's first message then waited for
+    whichever of them was still running.
+
+    Idempotent, so the front-ends can keep calling it: a session started
+    through ``main`` has already warmed by the time the web server or the TUI
+    boots, and one started by a test that calls ``web.server.run`` directly
+    still gets its warm-up.
+    """
+    global _WARM_STARTED
+    with _WARM_LOCK:
+        if _WARM_STARTED:
+            return
+        _WARM_STARTED = True
+    threading.Thread(target=warm_imports, name="zim-warm", daemon=True).start()
 
 
 def _rate_limit_is_a_window(e: Exception) -> bool:

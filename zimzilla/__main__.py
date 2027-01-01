@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from . import agent as agent_mod
 from . import aihubmix as ah_mod
 from . import antseed as as_mod
 from . import beatapi as bp_mod
@@ -194,6 +195,21 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    # The SDK import is 2–6 seconds and `_stream_once` does it on the turn
+    # path, so the first message of a session paid for it after the operator
+    # pressed enter. Start it here — before the update check below, which is a
+    # `git fetch` that measured 3.2–8.0 seconds on this machine. The check used
+    # to run first, so the two costs were serialized: the import did not even
+    # begin until the fetch was over, and the operator's first message waited
+    # for whichever was still running. Started here they overlap, and the
+    # import is usually finished before the fetch is.
+    #
+    # Idempotent, so the front-ends can call it again without spawning a second
+    # thread. Skipped for the two commands that exit immediately: `--list-models`
+    # and `--help` have no turn to warm for.
+    if not args.list_models:
+        agent_mod.start_warm_imports()
 
     if args.list_models:
         # The declared registry. This used to ask Logfare's status API for a
@@ -498,6 +514,11 @@ def main(argv: list[str] | None = None) -> int:
     # palettes are neon-on-black; `system` reads the unfiltered colours, since
     # it takes its text colour from the same place as its background.
     colors = detect_colors()
+    # Already started at the top of `main`, before the update check. Called
+    # again here because it is idempotent and this is the one place that is
+    # certain to run for a TUI launch — a session started by a test that
+    # constructs the app directly never went through `main` at all.
+    agent_mod.start_warm_imports()
     app = ZimZillaApp(cfg, term_bg=colors.dark_bg if colors else None,
                       term_colors=colors)
     # `--resume` (what `/panes` passes to the relaunched process) restores the

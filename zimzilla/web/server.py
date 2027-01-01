@@ -67,6 +67,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from .. import agent as agent_mod
 from ..config import Config
 from .bus import EventBus
 from .harness import WebHarness
@@ -616,6 +617,12 @@ def run(cfg: Config, *, host: str = "127.0.0.1", port: int | None = None,
     if port is None:
         port = free_port(host)
     server = WebServer(cfg, host=host, port=port, token=token)
+
+    # Already started at the top of `main`, before the update check. Called
+    # again here because it is idempotent and this is the one place that is
+    # certain to run for a web launch — a session started by a test that calls
+    # `web.server.run` directly never went through `main` at all.
+    agent_mod.start_warm_imports()
 
     async def main() -> None:
         await server.start()
