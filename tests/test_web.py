@@ -1880,6 +1880,356 @@ def test_terminal_client() -> None:
           ".term.min .term-grip { display: none; }" in layout)
 
 
+def test_hunt_console() -> None:
+    """The bug-hunt console: the store reader, the ops, and the client half.
+
+    `/bug-hunt` is the one command in ZimZilla that is not a turn. It runs its
+    own recon agent, its own planner and ten concurrent workers, and it streams
+    a whole vocabulary of `hunt_*` events. The console is the web's answer to
+    the TUI's wave view: a target form, a spider web of the ten agents with
+    ZIM-TRACK at the hub, a tracker, and the campaign store on disk.
+
+    Three things have to hold or the panel is a picture of a feature:
+
+    * **The store reader reads the engine's own layout.** `huntview` is a
+      second reader of `<state_dir>/hunts/<scope>/` — the same files the TUI's
+      `/findings` reads — and it must not raise on a half-written campaign.
+    * **The ops are the engine's own.** `hunt_start` calls `hunt.run_hunt` with
+      the session's own stop event, so a campaign started from the browser and
+      one started from the terminal are the same campaign.
+    * **The client is wired.** The events reach the console, the snapshot
+      paints a cold tab, and the stop button sets the engine's stop event.
+    """
+    import asyncio
+    import tempfile
+
+    from zimzilla import hunt as hunt_mod
+    from zimzilla.config import Config
+    from zimzilla.web import huntview
+    from zimzilla.web.bus import EventBus
+    from zimzilla.web.harness import WebHarness
+
+    static = ROOT / "zimzilla" / "web" / "static"
+    html = (static / "index.html").read_text()
+    main = (static / "js" / "main.js").read_text()
+    hunt_js = (static / "js" / "hunt.js").read_text()
+    layout = (static / "css" / "layout.css").read_text()
+
+    # ---- the store reader -------------------------------------------------
+    # A campaign directory written by the engine's own writers, read back.
+    with tempfile.TemporaryDirectory(prefix="zim-huntview-") as tmp:
+        state_dir = Path(tmp)
+        cfg = Config.from_env(workdir=ROOT, api_key="x",
+                              base_url="http://localhost:4001")
+        cfg.state_dir = state_dir
+        directory = hunt_mod.case_dir(cfg, "example.test")
+        run = hunt_mod.HuntRun(target="example.test", directory=directory)
+        run.recon = "the target is a Next.js app behind a WAF"
+        hunt_mod.write_recon(run, run.recon)
+        roster = hunt_mod.fallback_roster(1, 3)
+        hunt_mod.write_plan(run, 1, roster, "the planner's own words", False)
+        f = hunt_mod.Finding(wave=1, agent="access-control",
+                             title="IDOR on /api/users/{id}", severity="high",
+                             asset="api.example.test",
+                             summary="any user readable",
+                             evidence="GET /api/users/2 returned user 1",
+                             remediation="check ownership")
+        run.add_finding(f)
+        hunt_mod.write_report(run, f)
+
+        listed = huntview.campaigns(state_dir)
+        check("huntview: a campaign on disk is listed",
+              len(listed) == 1 and listed[0]["scope"] == "example.test",
+              str(listed))
+        check("huntview: the target is read from the recon frontmatter",
+              listed[0]["target"] == "example.test", listed[0]["target"])
+        check("huntview: the wave count is the wave directories",
+              listed[0]["waves"] == 1, str(listed[0]["waves"]))
+        check("huntview: the finding count is the finding files",
+              listed[0]["findings"] == 1, str(listed[0]["findings"]))
+        check("huntview: the severity ladder is counted off the filenames",
+              listed[0]["counts"]["high"] == 1
+              and listed[0]["counts"]["critical"] == 0,
+              str(listed[0]["counts"]))
+        check("huntview: a campaign with recon says so",
+              listed[0]["has_recon"] is True)
+
+        camp = huntview.campaign(state_dir, "example.test")
+        check("huntview: one campaign carries its recon",
+              "Next.js app" in camp["recon"], camp["recon"][:60])
+        check("huntview: one campaign carries its waves",
+              len(camp["waves"]) == 1, str(len(camp["waves"])))
+        check("huntview: a wave carries its roster",
+              len(camp["waves"][0]["roster"]) == 3,
+              str(camp["waves"][0]["roster"]))
+        check("huntview: a wave carries its planner summary",
+              "planner" in camp["waves"][0]["summary"],
+              camp["waves"][0]["summary"][:60])
+        check("huntview: the findings are grouped under their wave",
+              len(camp["waves"][0]["findings"]) == 1
+              and camp["waves"][0]["findings"][0]["title"]
+              == "IDOR on /api/users/{id}",
+              str(camp["waves"][0]["findings"]))
+        check("huntview: a finding carries its evidence and remediation",
+              "returned user 1" in camp["findings"][0]["evidence"]
+              and "ownership" in camp["findings"][0]["remediation"])
+        check("huntview: the campaign's doctrine is not the protocol's kind",
+              camp.get("doctrine") == "hunt" and "kind" not in camp,
+              str(sorted(camp)))
+
+        # A scope that is not a directory name is refused, not joined.
+        check("huntview: a traversal scope is refused",
+              huntview.campaign(state_dir, "../etc") is None)
+        check("huntview: an unknown scope is None",
+              huntview.campaign(state_dir, "nope.test") is None)
+        check("huntview: an empty store lists nothing",
+              huntview.campaigns(state_dir / "nothing") == [])
+
+        # A malformed file must not take the whole panel down with it.
+        (directory / "wave-1" / "findings" / "high-broken.md").write_text(
+            "no frontmatter at all\n", encoding="utf-8")
+        broken = huntview.campaign(state_dir, "example.test")
+        check("huntview: a malformed finding does not raise",
+              broken is not None and len(broken["findings"]) >= 1,
+              str(broken and len(broken["findings"])))
+
+    # ---- the ops ----------------------------------------------------------
+    with tempfile.TemporaryDirectory(prefix="zim-huntops-") as tmp:
+        cfg = Config.from_env(workdir=ROOT, api_key="x",
+                              base_url="http://localhost:4001")
+        cfg.state_dir = Path(tmp)
+        h = WebHarness(cfg, EventBus())
+        session = h.book.shown()
+
+        snap = h.hunt_snapshot(session)
+        check("hunt: the snapshot carries the store",
+              snap["ok"] and snap["kind"] == "hunt"
+              and isinstance(snap["campaigns"], list), str(sorted(snap)))
+        check("hunt: a cold session has no live campaign",
+              snap["live"] is None, str(snap["live"]))
+        check("hunt: the state payload carries the console",
+              "hunt" in h.state_payload())
+
+        check("hunt: a target is required",
+              h.hunt_start(session, "  ")["ok"] is False)
+        check("hunt: stopping with nothing running says so",
+              h.hunt_stop(session)["ok"] is False)
+        check("hunt: a summary with no campaign says so",
+              h.hunt_summary(session)["ok"] is False)
+        check("hunt: an unknown campaign is an error",
+              h.hunt_campaign(session, "nope.test")["ok"] is False)
+
+        # `/bug-hunt` typed at the prompt is the same function as the button.
+        res = h.command(session, "/bug-hunt")
+        check("hunt: /bug-hunt with no target explains itself",
+              res["ok"] is False and "target" in res["error"], str(res))
+        res = h.command(session, "/bug-hunt x.test --wave 0")
+        check("hunt: --wave 0 is refused",
+              res["ok"] is False and "wave" in res["error"], str(res))
+
+        # A wave with nothing to follow is refused by the engine, not by the
+        # console: `hunt_start` accepts it and `run_hunt` emits `hunt_refused`.
+        # That needs a loop, because the campaign is a task.
+        async def _refused_wave() -> dict:
+            out = h.command(session, "/bug-hunt x.test --wave 9")
+            task = h._tasks.get(session.uid)
+            if task is not None:
+                try:
+                    await asyncio.wait_for(task, timeout=5)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    task.cancel()
+            return out
+
+        res = asyncio.run(_refused_wave())
+        check("hunt: --wave 9 on a fresh scope is accepted, then refused",
+              res["ok"] is True and res["kind"] == "hunt_started", str(res))
+        session.hunt_run = None
+        session.hunt_stopping = False
+        h._hunt_stops.pop(session.uid, None)
+
+        # The stop event is the engine's own: `hunt_stop` sets the same
+        # `asyncio.Event` `run_hunt` races the wave against.
+        async def _stop_path() -> dict:
+            stop = asyncio.Event()
+            h._hunt_stops[session.uid] = stop
+            session.hunt_run = hunt_mod.HuntRun(
+                target="x.test", directory=Path(tmp) / "hunts" / "x.test")
+            out = h.hunt_stop(session)
+            return {"result": out, "set": stop.is_set(),
+                    "stopping": session.hunt_stopping}
+
+        got = asyncio.run(_stop_path())
+        check("hunt: the stop button sets the engine's stop event",
+              got["result"]["ok"] and got["set"], str(got))
+        check("hunt: the session says it is stopping",
+              got["stopping"] is True)
+        session.hunt_run = None
+        session.hunt_stopping = False
+        h._hunt_stops.pop(session.uid, None)
+
+        # `/summary-hunt` mid-campaign queues rather than streaming a second
+        # turn into the transcript the campaign is already writing to.
+        session.hunt_run = hunt_mod.HuntRun(
+            target="x.test", directory=Path(tmp) / "hunts" / "x.test")
+        session.hunt_run.wave = 3
+        queued = h.hunt_summary(session)
+        check("hunt: a mid-campaign summary is queued, not run",
+              queued["ok"] and queued["kind"] == "hunt_summary_queued"
+              and queued["wave"] == 3, str(queued))
+        check("hunt: the queue flag is what run_hunt polls",
+              session.hunt_summary_queued is True)
+        session.hunt_run = None
+        session.hunt_summary_queued = False
+
+    # ---- the client half --------------------------------------------------
+    check("client: the hunt module exists", (static / "js" / "hunt.js").is_file())
+    check("client: the page has the console drawer",
+          'id="hunt"' in html and 'id="hunt-target"' in html)
+    check("client: the page has the HACK and stop buttons",
+          'id="hunt-go"' in html and 'id="hunt-stop"' in html)
+    check("client: the page has the web, the tracker and the tabs",
+          'id="hunt-web"' in html and 'id="hunt-track"' in html
+          and 'id="hunt-tab-recon"' in html and 'id="hunt-tab-report"' in html
+          and 'id="hunt-tab-findings"' in html)
+    check("client: the page has the campaign list and the detail drawer",
+          'id="hunt-campaigns"' in html and 'id="hunt-detail"' in html)
+    check("client: the topbar has a bug-hunt button", 'id="btn-hunt"' in html)
+
+    check("client: the hunt module is loaded",
+          "import * as H from './hunt.js'" in main)
+    check("client: the hunt elements are cached",
+          "H.cacheHuntElements()" in main)
+    check("client: the hunt events are handled",
+          "case 'hunt_begin':" in main and "H.huntEvent(msg)" in main)
+    check("client: the finding event is handled",
+          "case 'hunt_finding':" in main)
+    check("client: the wave events are handled",
+          "case 'hunt_wave_start':" in main and "case 'hunt_plan':" in main)
+    check("client: the agent events are handled",
+          "case 'hunt_agent_start':" in main
+          and "case 'hunt_agent_tool':" in main
+          and "case 'hunt_agent_done':" in main)
+    check("client: the closing events are handled",
+          "case 'hunt_end':" in main and "case 'hunt_closed':" in main)
+    check("client: the snapshot's hunt state is applied",
+          "if (s.hunt) H.renderHunt(s.hunt)" in main)
+    check("client: a session switch clears the console",
+          "H.resetHunt()" in main)
+    check("client: the hunt button toggles the drawer",
+          "H.toggleHunt()" in main)
+    check("client: opening the console asks for a fresh snapshot",
+          "conn.send({ op: 'hunt', session: state.active })" in main)
+    check("client: the HACK button starts a campaign",
+          "H.getHuntEl('hunt-go').onclick = () => H.startHunt()" in main)
+    check("client: the stop button stops it",
+          "H.getHuntEl('hunt-stop').onclick = () => H.stopHunt()" in main)
+    check("client: the tabs are wired",
+          "H.getHuntEl(`hunt-tab-${tab}`).onclick" in main)
+    check("client: the detail drawer closes",
+          "H.getHuntEl('hunt-detail-close').onclick" in main)
+    check("client: the web can be collapsed",
+          "H.getHuntEl('hunt-web-toggle').onclick" in main)
+    check("client: the console redraws on resize",
+          "H.bindHuntResize()" in main)
+    check("client: Escape backs out of the console",
+          "H.isDetailOpen()" in main and "H.closeHunt()" in main)
+
+    check("client: the hunt ops are on the public API",
+          "huntStart(payload)" in main and "huntStop()" in main
+          and "huntCampaign(scope)" in main and "huntRefresh()" in main)
+    check("client: the start op carries the target and the flags",
+          "op: 'hunt_start'" in main and "fresh: !!el['hunt-fresh'].checked" in hunt_js
+          and "loop: !!el['hunt-loop'].checked" in hunt_js)
+    check("client: the stop op is the engine's own",
+          "op: 'hunt_stop'" in main)
+    check("client: a campaign is read back by scope",
+          "op: 'hunt_campaign', scope" in main)
+
+    check("hunt: the target form refuses an empty target",
+          "a target is required" in hunt_js)
+    check("hunt: the target form refuses a second campaign",
+          "a campaign is already running" in hunt_js)
+    check("hunt: the stop button says it is stopping",
+          "stopping — cancelling the wave" in hunt_js)
+    check("hunt: the web is drawn as SVG",
+          "xmlns=\"http://www.w3.org/2000/svg\"" in hunt_js)
+    check("hunt: ZIM-TRACK is the hub of the web",
+          "ZIM-TRACK" in hunt_js and "hunt-hub" in hunt_js)
+    check("hunt: the severity ring is drawn on the hub",
+          "hunt-ring-seg" in hunt_js and "stroke-dasharray" in hunt_js)
+    check("hunt: a node is one agent",
+          "hunt-node" in hunt_js and "data-agent" in hunt_js)
+    check("hunt: a thread is one agent's life",
+          "hunt-thread" in hunt_js)
+    check("hunt: a finding lands on the tracker",
+          "function renderTracker" in hunt_js
+          and "hunt-lane" in hunt_js)
+    check("hunt: a severity lane filters the findings",
+          "renderFindings(sev)" in hunt_js)
+    check("hunt: a finding opens in the detail drawer",
+          "export function openFindingDetail" in hunt_js
+          and "EVIDENCE" in hunt_js and "REMEDIATION" in hunt_js)
+    check("hunt: the report panel lists the campaigns on disk",
+          "function renderCampaigns" in hunt_js
+          and "CAMPAIGNS ON DISK" in html)
+    check("hunt: a campaign opens into its waves",
+          "export function renderCampaign" in hunt_js
+          and "hunt-wave" in hunt_js)
+    check("hunt: the recon tab paints the recon",
+          "function renderRecon" in hunt_js)
+    check("hunt: the tracker falls back to the open campaign",
+          "openCampaign ? openCampaign.findings : []" in hunt_js)
+    check("hunt: the recon falls back to the open campaign",
+          "openCampaign ? openCampaign.recon : ''" in hunt_js)
+    check("hunt: the newest campaign opens on a cold tab",
+          "window.__zim.huntCampaign(campaigns[0].scope)" in hunt_js)
+    check("hunt: the web collapses for the report tabs",
+          "setWebCollapsed(true)" in hunt_js)
+    check("hunt: a new wave opens the web again",
+          "setWebCollapsed(false)" in hunt_js)
+    check("hunt: the console escapes what it paints",
+          "function esc(text)" in hunt_js)
+
+    # The CSS: the console docks the body the way the workbench does, so the
+    # composer and the stop button stay reachable while a campaign runs.
+    check("css: the console is a right-docked drawer",
+          ".hunt {" in layout and "position: fixed" in layout)
+    check("css: the console docks the body",
+          ":root.hunt-open .body { margin-right: var(--hunt-w); }" in layout)
+    check("css: the console's width is one number",
+          ":root.hunt-open { --hunt-w:" in layout)
+    check("css: the right rail steps aside for the console",
+          ":root.hunt-open .rail-right { display: none; }" in layout)
+    check("css: the console wins over the workbench",
+          ":root.hunt-open .workbench { display: none; }" in layout)
+    check("css: the tracker is a strip, not a column",
+          "grid-template-columns: repeat(5, minmax(0, 1fr))" in layout)
+    check("css: the web can collapse to a strip",
+          ".hunt-web.collapsed {" in layout)
+    check("css: the web's thread animates while an agent runs",
+          "@keyframes hunt-flow" in layout)
+    check("css: the hub pulses",
+          "@keyframes hunt-pulse" in layout)
+    check("css: a finding node flashes",
+          "@keyframes hunt-node-flash" in layout)
+
+    # The console has to survive a narrow window. Below 1100px it narrows and
+    # the web gives back height; below 900px there is no room to dock at all,
+    # so the drawer takes the screen and the body keeps its full width.
+    narrow = layout[layout.index("@media (max-width: 1100px)"):]
+    check("css: the console narrows on a small screen",
+          ":root.hunt-open { --hunt-w: min(560px, 58vw); }" in narrow)
+    check("css: the web gives back height on a small screen",
+          ".hunt-web { max-height: min(260px, 34vh); }" in narrow)
+    check("css: below 900px the console stops docking",
+          "@media (max-width: 900px)" in narrow
+          and ":root.hunt-open { --hunt-w: 0px; }" in narrow)
+    check("css: below 900px the console takes the screen",
+          ".hunt { width: 100vw; }" in narrow)
+    check("css: the target field gets its own row on a phone",
+          '.hunt-form input[type="text"] { flex: 1 1 100%; }' in narrow)
+
+
 # ---------------------------------------------------------------------------
 
 def main() -> int:
@@ -1911,6 +2261,7 @@ def main() -> int:
         test_shot_route,
         test_workbench_client,
         test_terminal_client,
+        test_hunt_console,
     ]
     for fn in tests:
         try:

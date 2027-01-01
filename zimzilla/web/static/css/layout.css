@@ -1811,11 +1811,790 @@
 /* A minimised pop-up is a title bar: there is nothing to resize. */
 .term.min .term-grip { display: none; }
 
+/* ── the bug-hunt console ───────────────────────────────────────────────── */
+
+/* A drawer, like the workbench, but wider: the web needs a square to be a web
+ * and the report needs a column to be readable. It docks to the right and the
+ * body gives up its width, so the composer stays reachable while a campaign
+ * runs — the operator's next action is usually "stop it". */
+.hunt {
+  position: fixed;
+  top: 46px;
+  right: 0;
+  bottom: 0;
+  z-index: 36;
+  display: flex;
+  flex-direction: column;
+  width: var(--hunt-w, min(680px, 52vw));
+  border-left: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 97%, var(--primary) 3%);
+  box-shadow: -18px 0 50px color-mix(in srgb, var(--bg) 70%, transparent);
+  animation: wb-in 0.24s var(--ease-out) both;
+}
+:root { --hunt-w: 0px; }
+:root.hunt-open { --hunt-w: min(680px, 52vw); }
+:root.hunt-open .rail-right { display: none; }
+:root.hunt-open .body { grid-template-columns: 232px minmax(0, 1fr); }
+/* The console docks the body the same way the workbench does: the transcript
+ * gives up exactly the drawer's width, so the composer and the send button
+ * stay reachable while a campaign runs. A drawer that covers the one control
+ * the operator needs next — stop — is a drawer that has to be closed first. */
+:root.hunt-open .body { margin-right: var(--hunt-w); }
+/* The workbench and the console are both right-docked and both take the
+ * transcript's width. With both open the transcript would be a column of
+ * single words, so the console wins: it is the one with a campaign running. */
+:root.hunt-open .workbench { display: none; }
+
+.hunt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 34px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.hunt-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.hunt-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  flex: 0 0 auto;
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.hunt-dot.live {
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.hunt-dot.stopping {
+  background: var(--amber);
+  box-shadow: 0 0 10px var(--amber);
+  animation: pulse 0.9s ease-in-out infinite;
+}
+.hunt-dot.unseen {
+  background: var(--amber);
+  box-shadow: 0 0 10px var(--amber);
+  animation: pulse 0.9s ease-in-out infinite;
+}
+.hunt-label {
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  color: var(--text-dim);
+  flex: 0 0 auto;
+}
+.hunt-status {
+  font-size: 10px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.hunt-status.live { color: var(--accent); }
+.hunt-status.warn { color: var(--amber); }
+.hunt-status.ok { color: var(--primary); }
+
+/* the target form */
+.hunt-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.hunt-form input[type="text"] {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--bg) 92%, var(--primary) 8%);
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 0.2s;
+}
+.hunt-form input[type="text"]:focus { border-color: var(--primary); }
+.hunt-go {
+  padding: 6px 16px;
+  border: 1px solid var(--primary);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.hunt-go:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 28%, transparent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--glow) 40%, transparent);
+}
+.hunt-go:disabled { opacity: 0.4; cursor: default; }
+.hunt-stop {
+  padding: 6px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+.hunt-stop:hover:not(:disabled) {
+  color: var(--red);
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+.hunt-stop:disabled { opacity: 0.35; cursor: default; }
+.hunt-flags {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 100%;
+  font-size: 9.5px;
+  color: var(--text-faint);
+  letter-spacing: 0.06em;
+}
+.hunt-flag {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.hunt-flag input[type="checkbox"] {
+  width: 11px;
+  height: 11px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.hunt-flag input[type="text"] {
+  width: 46px;
+  padding: 2px 5px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 9.5px;
+  outline: none;
+}
+.hunt-flag input[type="text"]:focus { border-color: var(--primary); }
+
+/* the web */
+.hunt-web {
+  position: relative;
+  /* The web is the console's centrepiece, but it is not allowed to starve the
+   * pane below it: it takes what is left after the report has its room, and
+   * gives height back when the drawer is short. `flex-basis` is the height it
+   * would like; `min-height` is the floor below which a web is not a web. */
+  flex: 1 1 240px;
+  min-height: 150px;
+  max-height: min(320px, 38vh);
+  border-bottom: 1px solid var(--line-soft);
+  overflow: hidden;
+  transition: flex-basis 0.24s var(--ease-out), min-height 0.24s var(--ease-out);
+}
+/* Collapsed: the web is a title strip and the pane below it gets the drawer.
+ * Reading a 279-wave report through a 200px window is not reading it, and the
+ * web is only the centrepiece while a wave is actually running. */
+.hunt-web.collapsed {
+  flex: 0 0 26px;
+  min-height: 26px;
+  max-height: 26px;
+}
+.hunt-web.collapsed .hunt-web-svg,
+.hunt-web.collapsed .hunt-web-empty { display: none; }
+.hunt-web.collapsed .hunt-web-meta { bottom: 6px; }
+.hunt-web-toggle {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 2;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--bg) 88%, var(--primary) 12%);
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s, transform 0.24s var(--ease-out);
+}
+.hunt-web-toggle:hover { color: var(--primary); border-color: var(--primary); }
+.hunt-web.collapsed .hunt-web-toggle { transform: rotate(-90deg); }
+.hunt-web-svg { position: absolute; inset: 0; }
+.hunt-web-svg svg { display: block; }
+.hunt-web-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0 24px;
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+.hunt-web-meta {
+  position: absolute;
+  left: 10px;
+  bottom: 6px;
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+/* the web's parts. Every colour is a theme variable, so a theme switch
+ * recolours the whole web with no redraw. */
+.hunt-ring-track {
+  fill: none;
+  stroke: var(--line-soft);
+  stroke-width: 3;
+}
+.hunt-ring-seg {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: butt;
+  transition: stroke-dasharray 0.4s var(--ease-out);
+}
+.hunt-ring-seg.sev-critical { stroke: var(--red); filter: drop-shadow(0 0 4px var(--red)); }
+.hunt-ring-seg.sev-high { stroke: var(--red); }
+.hunt-ring-seg.sev-medium { stroke: var(--amber); }
+.hunt-ring-seg.sev-low { stroke: var(--primary); }
+.hunt-ring-seg.sev-info { stroke: var(--text-dim); }
+
+.hunt-thread {
+  stroke: var(--line-soft);
+  stroke-width: 1;
+  transition: stroke 0.3s, stroke-width 0.3s;
+}
+.hunt-thread.running {
+  stroke: color-mix(in srgb, var(--primary) 55%, transparent);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 4;
+  animation: hunt-flow 1.2s linear infinite;
+}
+.hunt-thread.done { stroke: color-mix(in srgb, var(--primary) 30%, transparent); }
+.hunt-thread.failed { stroke: color-mix(in srgb, var(--red) 45%, transparent); }
+.hunt-thread.found {
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  filter: drop-shadow(0 0 4px var(--accent));
+}
+.hunt-thread.flash {
+  stroke: var(--amber);
+  stroke-width: 2.4;
+  filter: drop-shadow(0 0 8px var(--amber));
+}
+@keyframes hunt-flow {
+  to { stroke-dashoffset: -16; }
+}
+
+.hunt-hub {
+  fill: color-mix(in srgb, var(--bg) 88%, var(--primary) 12%);
+  stroke: var(--primary);
+  stroke-width: 1.6;
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--glow) 45%, transparent));
+}
+.hunt-hub-pulse {
+  fill: none;
+  stroke: color-mix(in srgb, var(--primary) 40%, transparent);
+  stroke-width: 1;
+  animation: hunt-pulse 2.6s ease-out infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+@keyframes hunt-pulse {
+  0% { transform: scale(1); opacity: 0.7; }
+  100% { transform: scale(1.5); opacity: 0; }
+}
+.hunt-hub-label {
+  fill: var(--primary);
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+.hunt-hub-count {
+  fill: var(--text);
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.hunt-node { cursor: pointer; }
+.hunt-node-dot {
+  fill: color-mix(in srgb, var(--bg) 90%, var(--primary) 10%);
+  stroke: var(--line);
+  stroke-width: 1.2;
+  transition: stroke 0.3s, fill 0.3s;
+}
+.hunt-node-glyph {
+  fill: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  pointer-events: none;
+}
+.hunt-node-name {
+  fill: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 7.5px;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+.hunt-node.running .hunt-node-dot {
+  stroke: var(--primary);
+  fill: color-mix(in srgb, var(--primary) 14%, var(--bg));
+}
+.hunt-node.running .hunt-node-glyph { fill: var(--primary); }
+.hunt-node.done .hunt-node-dot { stroke: color-mix(in srgb, var(--primary) 45%, transparent); }
+.hunt-node.done .hunt-node-glyph { fill: var(--primary); }
+.hunt-node.failed .hunt-node-dot { stroke: var(--red); }
+.hunt-node.failed .hunt-node-glyph { fill: var(--red); }
+.hunt-node.found .hunt-node-dot {
+  stroke: var(--accent);
+  fill: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  filter: drop-shadow(0 0 6px var(--accent));
+}
+.hunt-node.found .hunt-node-glyph { fill: var(--accent); font-weight: 700; }
+.hunt-node.sev-critical .hunt-node-dot { stroke: var(--red); filter: drop-shadow(0 0 8px var(--red)); }
+.hunt-node.sev-high .hunt-node-dot { stroke: var(--red); }
+.hunt-node.sev-medium .hunt-node-dot { stroke: var(--amber); }
+.hunt-node.flash .hunt-node-dot { animation: hunt-node-flash 0.6s var(--ease-out) 3; }
+@keyframes hunt-node-flash {
+  0%, 100% { stroke-width: 1.2; }
+  50% { stroke-width: 3; }
+}
+.hunt-node:hover .hunt-node-dot { stroke: var(--accent); }
+
+/* the tracker. A strip, not a column: the five rungs sit side by side so the
+ * rail costs one row of height rather than five, and the report pane below it
+ * keeps the room it needs to be readable. */
+.hunt-track {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 12px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.hunt-track-head {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: var(--text-faint);
+}
+.hunt-track-counts {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+.hunt-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px 5px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-align: left;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+.hunt-lane:hover {
+  color: var(--text);
+  border-color: var(--line-soft);
+  background: color-mix(in srgb, var(--primary) 6%, transparent);
+}
+.hunt-lane.has { color: var(--text-dim); }
+.hunt-lane-label { flex: 0 0 auto; }
+.hunt-lane-bar {
+  flex: 1 1 auto;
+  height: 3px;
+  background: var(--line-soft);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.hunt-lane-bar i {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transform-origin: left center;
+  transition: width 0.4s var(--ease-out);
+}
+.hunt-lane:nth-child(1) .hunt-lane-bar i { background: var(--red); }
+.hunt-lane:nth-child(2) .hunt-lane-bar i { background: var(--red); }
+.hunt-lane:nth-child(3) .hunt-lane-bar i { background: var(--amber); }
+.hunt-lane:nth-child(4) .hunt-lane-bar i { background: var(--primary); }
+.hunt-lane:nth-child(5) .hunt-lane-bar i { background: var(--text-dim); }
+.hunt-lane-count {
+  flex: 0 0 auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.hunt-track-feed {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hunt-track-feed .empty { font-size: 9.5px; color: var(--text-faint); }
+.hunt-feed-row {
+  font-size: 10px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.2s;
+}
+.hunt-feed-row:hover { color: var(--text); }
+.hunt-feed-row.sev-critical, .hunt-feed-row.sev-high { color: var(--red); }
+.hunt-feed-row.sev-medium { color: var(--amber); }
+
+/* the tabs */
+.hunt-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.hunt-tab {
+  padding: 4px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+.hunt-tab:hover { color: var(--text); border-color: var(--line); }
+.hunt-tab.active {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.hunt-pane {
+  display: flex;
+  flex-direction: column;
+  /* The pane is the console's reading surface — the recon notes, the report,
+   * the findings list — so it is the one thing that must not be squeezed. It
+   * asks for at least 240px and takes whatever the web leaves. */
+  flex: 1 1 240px;
+  min-height: 0;
+}
+.hunt-pane-meta {
+  padding: 6px 12px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hunt-recon {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow-y: auto;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.hunt-empty {
+  padding: 14px 12px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  list-style: none;
+}
+
+/* the report: the campaign list beside the campaign */
+.hunt-report {
+  display: grid;
+  grid-template-columns: minmax(150px, 34%) minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.hunt-campaigns-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line-soft);
+}
+.hunt-sub {
+  padding: 8px 10px 4px;
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  color: var(--text-faint);
+  flex: 0 0 auto;
+}
+.hunt-campaigns {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px 8px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.hunt-camp {
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
+}
+.hunt-camp:hover { background: color-mix(in srgb, var(--primary) 6%, transparent); }
+.hunt-camp.active {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.hunt-camp-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.hunt-camp-target {
+  font-size: 10.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.hunt-camp-waves {
+  font-size: 8.5px;
+  color: var(--text-faint);
+  flex: 0 0 auto;
+}
+.hunt-camp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+  font-size: 8.5px;
+  color: var(--text-faint);
+}
+.hunt-sev {
+  padding: 0 4px;
+  border-radius: 2px;
+  font-size: 8px;
+  letter-spacing: 0.06em;
+  border: 1px solid currentColor;
+}
+.hunt-sev.sev-critical { color: var(--red); }
+.hunt-sev.sev-high { color: var(--red); }
+.hunt-sev.sev-medium { color: var(--amber); }
+.hunt-sev.sev-low { color: var(--primary); }
+.hunt-sev.sev-info { color: var(--text-dim); }
+
+.hunt-campaign-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.hunt-campaign-head {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.hunt-campaign-title {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+.hunt-campaign-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 16px;
+}
+.hunt-camp-recon, .hunt-camp-summary {
+  margin-bottom: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--bg) 94%, var(--primary) 6%);
+}
+.hunt-camp-recon summary, .hunt-camp-summary summary {
+  padding: 6px 9px;
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.hunt-camp-recon pre, .hunt-camp-summary pre {
+  margin: 0;
+  padding: 0 9px 9px;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.hunt-wave {
+  margin-bottom: 12px;
+  border-left: 2px solid var(--line-soft);
+  padding-left: 10px;
+}
+.hunt-wave-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--text-faint);
+}
+.hunt-wave-num { color: var(--primary); font-weight: 600; }
+.hunt-wave-fallback { color: var(--amber); }
+.hunt-wave-found { color: var(--text-dim); }
+.hunt-wave-summary {
+  margin: 5px 0 4px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.hunt-wave-roster {
+  font-size: 9px;
+  color: var(--text-faint);
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+.hunt-wave-findings, .hunt-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hunt-findings {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 16px;
+}
+.hunt-finding-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background 0.2s;
+}
+.hunt-finding-row:hover { background: color-mix(in srgb, var(--primary) 8%, transparent); }
+.hunt-finding-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hunt-finding-agent {
+  flex: 0 0 auto;
+  font-size: 8.5px;
+  color: var(--text-faint);
+}
+
+/* the detail drawer: one finding, or one agent, in full */
+.hunt-detail {
+  position: absolute;
+  inset: 34px 0 0 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--bg) 98%, var(--primary) 2%);
+  animation: ev-in 0.2s var(--ease-out) both;
+}
+.hunt-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.hunt-detail-title {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.hunt-detail-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 12px;
+  overflow-y: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* ── responsive ─────────────────────────────────────────────────────────── */
 
 @media (max-width: 1100px) {
   .body { grid-template-columns: 200px minmax(0, 1fr); }
   .rail-right { display: none; }
+  /* The console is 52vw of a 1100px screen — 570px — and the transcript is
+   * what is left after the rail. Give the drawer a little less width and the
+   * web a little less height, so the report below it still has a column to be
+   * read in rather than a slit. */
+  :root.hunt-open { --hunt-w: min(560px, 58vw); }
+  .hunt-web { max-height: min(260px, 34vh); }
+}
+/* Below 900px there is no room to dock: the transcript would be a column of
+ * single words. The console takes the screen instead and the body keeps its
+ * full width underneath. Closing the console is one click, and the stop button
+ * lives in the console's own header, so nothing the operator needs is behind
+ * the drawer. */
+@media (max-width: 900px) {
+  :root.hunt-open { --hunt-w: 0px; }
+  /* Full width, not 680px: a 220px sliver of transcript beside the drawer is
+   * not a transcript, it is a gutter. The console takes the screen and the
+   * body keeps its full width underneath, so closing the console restores a
+   * readable page rather than a squeezed one. */
+  .hunt { width: 100vw; }
+  .hunt-web { max-height: min(220px, 30vh); }
 }
 @media (max-width: 780px) {
   .body { grid-template-columns: minmax(0, 1fr); }
@@ -1825,4 +2604,9 @@
   .topbar { gap: 8px; padding: 0 10px; }
   .brand-ver, #chip-effort { display: none; }
   .term { width: calc(100vw - 20px); bottom: 84px; }
+  /* The console is the whole screen here, so the target field gets its own
+   * row instead of fighting the GO button for 200px. */
+  .hunt { width: 100vw; }
+  .hunt-form input[type="text"] { flex: 1 1 100%; }
+  .hunt-web { max-height: 200px; }
 }

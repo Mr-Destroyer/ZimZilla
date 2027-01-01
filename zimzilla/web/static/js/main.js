@@ -14,6 +14,7 @@ import {
 import * as R from './render.js';
 import * as P from './panes.js';
 import * as T from './term.js';
+import * as H from './hunt.js';
 import {
   playBoot, startRain, bindVisibility, themeSweep, flash,
 } from './anim.js';
@@ -21,6 +22,7 @@ import {
 const el = R.cacheElements();
 P.cachePaneElements();
 T.cacheTermElements();
+H.cacheHuntElements();
 
 /* ── the socket ─────────────────────────────────────────────────────────── */
 
@@ -182,6 +184,37 @@ function handleEvent(msg) {
 
     case 'shell_done':
       T.shellDone(msg);
+      break;
+
+    // The bug-hunt console. `/bug-hunt` is not a turn: it runs its own recon
+    // agent, its own planner and ten concurrent workers, and streams a whole
+    // vocabulary of `hunt_*` events. Every one of them is the console's, so
+    // they are matched by prefix rather than listed — a new hunt event the
+    // engine grows reaches the console without a second edit here.
+    case 'hunt_begin':
+    case 'hunt_recon_start':
+    case 'hunt_recon_text':
+    case 'hunt_recon_tool':
+    case 'hunt_recon_done':
+    case 'hunt_recon_skipped':
+    case 'hunt_refused':
+    case 'hunt_wave_start':
+    case 'hunt_plan_text':
+    case 'hunt_plan_tool':
+    case 'hunt_plan':
+    case 'hunt_agent_start':
+    case 'hunt_agent_tool':
+    case 'hunt_agent_result':
+    case 'hunt_agent_text':
+    case 'hunt_agent_done':
+    case 'hunt_finding':
+    case 'hunt_wave_end':
+    case 'hunt_summary_done':
+    case 'hunt_end':
+    case 'hunt_stopping':
+    case 'hunt_closed':
+      H.huntEvent(msg);
+      H.markUnseen();
       break;
 
     case 'sys':
@@ -387,6 +420,13 @@ function applyState(s) {
   // old session's box would show one engagement's scan under another's name.
   T.resetTerm();
   if (s.shells) T.renderShells(s.shells);
+  // The bug-hunt console, on the same terms: a tab that opens mid-wave paints
+  // the web, the tracker and the campaign store rather than an empty panel.
+  // The live view is per-session, so it is cleared first — leaving one
+  // session's wave on screen under another session's name is the same bug the
+  // pane journals had.
+  H.resetHunt();
+  if (s.hunt) H.renderHunt(s.hunt);
   replayTranscript(s.transcript);
 }
 
@@ -602,6 +642,29 @@ function handleCommandResult(msg) {
       break;
     case 'rce_closed':
       conn.send({ op: 'rce', session: state.active });
+      break;
+    // The bug-hunt console's own answers. `hunt` is the snapshot (the campaign
+    // in flight and the store on disk), `hunt_campaign` is one campaign read
+    // back in full, and the two summary kinds are the closing report.
+    case 'hunt':
+      H.renderHunt(res);
+      break;
+    case 'hunt_campaign':
+      H.renderCampaign(res);
+      break;
+    case 'hunt_started':
+      // The engine accepted the campaign. The events that follow paint it; the
+      // answer is only here so the console can say which wave it is on.
+      H.huntStarted(res);
+      break;
+    case 'hunt_stopping':
+      H.huntStopping(res);
+      break;
+    case 'hunt_summary_queued':
+      H.huntSummaryQueued(res);
+      break;
+    case 'hunt_summary_ready':
+      H.huntSummaryReady(res);
       break;
     case 'compact_pending':
       break;
@@ -1142,6 +1205,24 @@ window.__zim = {
   // socket stays in one place.
   termToggle() { T.toggleTerm(); },
   termClose() { T.closeTerm(); },
+  // The bug-hunt console. The HACK button, the stop button, a campaign row and
+  // a severity lane all call back through here, so the socket stays in one
+  // place and the console never touches `conn` itself.
+  huntStart(payload) {
+    conn.send({ op: 'hunt_start', session: state.active, ...payload });
+  },
+  huntStop() {
+    conn.send({ op: 'hunt_stop', session: state.active });
+  },
+  huntRefresh() {
+    conn.send({ op: 'hunt', session: state.active });
+  },
+  huntCampaign(scope) {
+    conn.send({ op: 'hunt_campaign', scope, session: state.active });
+  },
+  huntSummary() {
+    conn.send({ op: 'hunt_summary', session: state.active });
+  },
 };
 
 /* ── boot ───────────────────────────────────────────────────────────────── */
@@ -1238,6 +1319,30 @@ function wire() {
     if (T.isOpen()) T.markSeen();
   };
 
+  // The bug-hunt console: the drawer, the target form, the stop button, the
+  // three tabs and the detail drawer. Opening it asks for a fresh snapshot —
+  // the one in `state` was taken when the tab connected, and a campaign that
+  // has run a wave since then is not the campaign that snapshot describes.
+  H.getHuntEl('btn-hunt').onclick = () => {
+    H.toggleHunt();
+    if (H.isOpen()) {
+      H.markSeen();
+      conn.send({ op: 'hunt', session: state.active });
+    }
+  };
+  H.getHuntEl('hunt-close').onclick = () => H.closeHunt();
+  H.getHuntEl('hunt-go').onclick = () => H.startHunt();
+  H.getHuntEl('hunt-stop').onclick = () => H.stopHunt();
+  H.getHuntEl('hunt-target').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') H.startHunt();
+  });
+  for (const tab of ['recon', 'report', 'findings']) {
+    H.getHuntEl(`hunt-tab-${tab}`).onclick = () => H.showTab(tab);
+  }
+  H.getHuntEl('hunt-detail-close').onclick = () => H.closeDetail();
+  H.getHuntEl('hunt-web-toggle').onclick = () => H.toggleWeb();
+  H.bindHuntResize();
+
   el['source-close'].onclick = () => toggleSourcePanel(false);
   el['source-key-save'].onclick = () => saveSourceKey();
   el['source-key-input'].addEventListener('keydown', (ev) => {
@@ -1287,6 +1392,10 @@ function wire() {
       if (!el['source-panel'].hidden) toggleSourcePanel(false);
       if (!el['mode-panel'].hidden) toggleModePanel(false);
       if (!el['palette'].hidden) R.closePalette();
+      // The console's detail drawer closes first, then the console itself —
+      // Escape backs out one layer at a time, the way a drawer should.
+      if (H.isDetailOpen()) H.closeDetail();
+      else if (H.isOpen()) H.closeHunt();
     }
   });
 

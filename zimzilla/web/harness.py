@@ -345,6 +345,10 @@ class WebHarness:
             # The live terminal: every bash call this session has run, with
             # its output so far. A tab that opens mid-scan paints the scan.
             "shells": self.shells_snapshot(active),
+            # The bug-hunt console: the campaign in flight (if any) and the
+            # campaigns already on disk. A tab that opens mid-wave paints the
+            # web and the tracker rather than an empty panel.
+            "hunt": self.hunt_snapshot(active),
         }
 
     # ---- publishing -------------------------------------------------------
@@ -869,6 +873,275 @@ class WebHarness:
         shells = getattr(session, "shells", None) or []
         return [s.public() for s in shells]
 
+    # ---- the bug-hunt console ---------------------------------------------
+    #
+    # `/bug-hunt` is the one command in the TUI that is not a turn: it runs its
+    # own agents, its own planner and its own recon, and it streams a whole
+    # vocabulary of `hunt_*` events that the web front-end had no arm for. The
+    # console is the web's answer to the TUI's wave view — a target form, a
+    # spider web of the ten agents, a tracker, and the campaign store on disk.
+    #
+    # What lives here is the *engine* half: starting a campaign, stopping it,
+    # and the snapshot a cold tab paints from. The events themselves are the
+    # engine's own and are published verbatim, exactly as a turn's are.
+
+    def _hunt_mod(self):
+        """The hunt engine, or None if it cannot load."""
+        try:
+            from .. import hunt as hunt_mod
+            return hunt_mod
+        except Exception:  # noqa: BLE001 - a broken import must not kill the UI
+            return None
+
+    def _hunt_agent_factory(self, cfg, **kw):
+        """Build a hunt agent. The seam tests replace to stub the model."""
+        return Agent(cfg, permission_handler=self.request_permission, **kw)
+
+    def hunt_snapshot(self, session) -> dict:
+        """The console's cold-start state: the live campaign and the store.
+
+        ``live`` is the campaign in flight for *this* session, or None. It is
+        read off the session's own ``hunt_run``, so a tab that opens mid-wave
+        paints the wave that is actually running rather than an empty panel —
+        the same contract the pentest and RCE snapshots have.
+        """
+        from . import huntview
+
+        live = None
+        run = getattr(session, "hunt_run", None)
+        if run is not None:
+            live = {
+                "target": getattr(run, "target", ""),
+                "directory": str(getattr(run, "directory", "")),
+                "wave": int(getattr(run, "wave", 0) or 0),
+                "stopping": bool(getattr(session, "hunt_stopping", False)),
+                "findings": [self._hunt_finding_dict(f)
+                             for f in getattr(run, "findings", []) or []],
+            }
+        try:
+            store = huntview.campaigns(session.cfg.state_dir)
+        except Exception:  # noqa: BLE001 - a broken store must not 500 the tab
+            store = []
+        return {"ok": True, "kind": "hunt", "live": live, "campaigns": store}
+
+    def _hunt_finding_dict(self, f) -> dict:
+        """One finding as the console's JSON, from a ``hunt.Finding``."""
+        return {
+            "wave": int(getattr(f, "wave", 0) or 0),
+            "agent": str(getattr(f, "agent", "") or ""),
+            "title": str(getattr(f, "title", "") or ""),
+            "severity": str(getattr(f, "severity", "info") or "info"),
+            "asset": str(getattr(f, "asset", "") or ""),
+            "summary": str(getattr(f, "summary", "") or ""),
+            "evidence": str(getattr(f, "evidence", "") or ""),
+            "remediation": str(getattr(f, "remediation", "") or ""),
+            "carried": bool(getattr(f, "carried", False)),
+        }
+
+    def hunt_campaign(self, session, scope: str) -> dict:
+        """One campaign off disk, for the report panel. Blocking — off the loop."""
+        from . import huntview
+
+        try:
+            found = huntview.campaign(session.cfg.state_dir, scope)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "kind": "hunt_campaign",
+                    "error": f"{type(e).__name__}: {e}"}
+        if found is None:
+            return {"ok": False, "kind": "hunt_campaign",
+                    "error": f"no campaign called {scope!r}"}
+        return {"ok": True, "kind": "hunt_campaign", **found}
+
+    def hunt_start(self, session, target: str, *, fresh: bool = False,
+                   loop: bool = False, wave: int | None = None) -> dict:
+        """Start a ``/bug-hunt`` campaign in *session*. Returns a result dict.
+
+        The same engine call the TUI's ``/bug-hunt`` makes — ``hunt.run_hunt``
+        with the session's own stop event and run object — so a campaign
+        started from the browser and one started from the terminal are the same
+        campaign, in the same directory, with the same events.
+
+        Refused while the session is busy, for the same reason the TUI refuses
+        it: a hunt streams into the same transcript a turn does, and two
+        streams in one transcript is a transcript nobody can read.
+        """
+        hunt_mod = self._hunt_mod()
+        if hunt_mod is None:
+            return {"ok": False, "error": "the hunt engine is not available"}
+        target = (target or "").strip()
+        if not target:
+            return {"ok": False, "error": "a target is required"}
+        if self.busy(session):
+            return {"ok": False, "error": "harness is busy — cancel first"}
+        try:
+            directory = hunt_mod.case_dir(session.cfg, target)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+
+        # The run object is built here and handed to `run_hunt` rather than
+        # built inside it, so `/stop-hunt` and the snapshot have something to
+        # act on *while* the campaign is running — `run_hunt` returns only when
+        # it is over, which is far too late to be told to stop.
+        run = hunt_mod.HuntRun(target=target, directory=directory)
+        session.hunt_run = run
+        session.hunt_target = target
+        session.hunt_dir = directory
+        session.hunt_stopping = False
+        session.hunt_tokens = (0, 0, 0.0)
+        session.hunt_summary_queued = False
+        stop = asyncio.Event()
+        session.hunt_stop = stop
+        self._hunt_stops[session.uid] = stop
+
+        task = asyncio.create_task(
+            self._run_hunt(session, run, target, stop,
+                           fresh=fresh, loop=loop, wave=wave),
+            name=f"zim-hunt-{session.uid}")
+        self._tasks[session.uid] = task
+        self.broadcast_sessions()
+        return {"ok": True, "kind": "hunt_started", "target": target,
+                "directory": str(directory),
+                "wave": hunt_mod.next_wave_number(directory)}
+
+    async def _run_hunt(self, session, run, target: str, stop,
+                        *, fresh: bool = False, loop: bool = False,
+                        wave: int | None = None) -> None:
+        """The campaign worker: recon, then wave(s), then the closing notice.
+
+        Shaped like ``_run_turn`` — busy flag, an event sink, a finally that
+        restores idle state — because the console treats a campaign as a long
+        turn: the transcript shows its findings, the rail says HACKING, and the
+        stop button ends it.
+        """
+        hunt_mod = self._hunt_mod()
+        session.busy = True
+        session.cancelled = False
+        started = time.monotonic()
+        self.attach_panes(session)
+        self.attach_shell(session)
+        self.publish(session, {"type": "hunt_begin", "target": target,
+                               "directory": str(run.directory),
+                               "wave": hunt_mod.next_wave_number(run.directory)
+                               if hunt_mod else 0})
+        self.broadcast_sessions()
+
+        async def on_event(ev: dict) -> None:
+            if session.cancelled:
+                return
+            self._note_hunt_event(session, ev)
+            self.publish(session, ev)
+
+        try:
+            with sessions_mod.in_session(session.uid):
+                await hunt_mod.run_hunt(
+                    session.cfg, target,
+                    on_event=on_event,
+                    agent_factory=self._hunt_agent_factory,
+                    stop=stop,
+                    summary_flag=lambda: bool(session.hunt_summary_queued),
+                    run=run,
+                    fresh=fresh,
+                    wave_number=wave,
+                    loop=loop,
+                )
+        except asyncio.CancelledError:
+            self.sys(session, "hunt interrupted", level="warn")
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.publish(session, {"type": "error",
+                                   "message": f"hunt failed: {type(e).__name__}: {e}"})
+        finally:
+            session.busy = False
+            session.hunt_run = None
+            session.hunt_stopping = False
+            self._hunt_stops.pop(session.uid, None)
+            self._tasks.pop(session.uid, None)
+            self.publish(session, {
+                "type": "hunt_closed",
+                "target": target,
+                "directory": str(run.directory),
+                "seconds": round(time.monotonic() - started, 2),
+                "findings": len([f for f in run.findings if not f.carried]),
+                "carried": len([f for f in run.findings if f.carried]),
+                "waves": len(run.wave_records) or run.wave,
+            })
+            self.broadcast_sessions()
+
+    def _note_hunt_event(self, session, ev: dict) -> None:
+        """Bookkeeping the client should not have to do."""
+        etype = ev.get("type")
+        if etype == "hunt_wave_end":
+            tokens = getattr(session, "hunt_tokens", (0, 0, 0.0))
+            session.hunt_tokens = (
+                tokens[0] + int(ev.get("input") or 0),
+                tokens[1] + int(ev.get("output") or 0),
+                tokens[2] + float(ev.get("cost") or 0.0),
+            )
+        elif etype == "hunt_end":
+            # The campaign is over. Tell the main agent where it landed, the
+            # same notice the TUI's `_register_hunt` buffers — a hunt runs on
+            # its own agents, so without this "save the findings" reaches an
+            # agent with no idea a campaign happened.
+            directory = ev.get("directory") or ""
+            if directory and session.agent is not None:
+                try:
+                    session.agent.notice(
+                        f"[hunt] A /{ev.get('command') or 'bug-hunt'} campaign "
+                        f"just ended against {getattr(session, 'hunt_target', '') or 'the target'}.\n"
+                        f"directory: {directory}\n"
+                        f"waves: {ev.get('wave', 0)} · findings: "
+                        f"{ev.get('findings', 0)} · reports saved: "
+                        f"{ev.get('saved', 0)}\n"
+                        "Everything the campaign recorded — the findings, the "
+                        "recon notes and each wave's plan — is in that "
+                        "directory. Use the hunt_findings tool, or read_file on "
+                        "a path under it, before saying nothing was found.")
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def hunt_stop(self, session) -> dict:
+        """End this session's campaign. Works while the wave is mid-flight.
+
+        The stop event is the engine's own: ``run_hunt`` races it against the
+        wave, so the in-flight agents are cancelled rather than waited out.
+        """
+        stop = self._hunt_stops.get(session.uid)
+        run = getattr(session, "hunt_run", None)
+        if stop is None and run is None:
+            return {"ok": False, "error": "no hunt is running"}
+        if stop is not None:
+            stop.set()
+        session.hunt_stopping = True
+        self.publish(session, {"type": "hunt_stopping",
+                               "target": getattr(run, "target", "")})
+        return {"ok": True, "kind": "hunt_stopping"}
+
+    def hunt_summary(self, session) -> dict:
+        """Ask for the closing report. Queued mid-wave, written when idle.
+
+        Mid-campaign this only sets the flag ``run_hunt`` polls at the next
+        wave boundary — a second turn streaming into the same transcript would
+        corrupt the one already running. With no campaign live it writes the
+        report straight from the archived findings.
+        """
+        hunt_mod = self._hunt_mod()
+        if hunt_mod is None:
+            return {"ok": False, "error": "the hunt engine is not available"}
+        if getattr(session, "hunt_run", None) is not None:
+            session.hunt_summary_queued = True
+            return {"ok": True, "kind": "hunt_summary_queued",
+                    "wave": int(getattr(session.hunt_run, "wave", 0) or 0)}
+        directory = getattr(session, "hunt_dir", None)
+        if directory is None or not Path(directory).is_dir():
+            return {"ok": False, "error": "no hunt has run in this session yet"}
+        run = hunt_mod.load_run(Path(directory))
+        if run is None:
+            return {"ok": False, "error": f"no findings archived in {directory}"}
+        return {"ok": True, "kind": "hunt_summary_ready",
+                "directory": str(directory),
+                "findings": len(run.findings),
+                "waves": len(run.wave_records) or run.wave}
+
     def pentest_act(self, session, action: str, **kw) -> dict:
         """An operator action on the shared browser — a click, a goto, a reload.
 
@@ -1126,12 +1399,50 @@ class WebHarness:
         if cmd == "rce":
             self.attach_panes(session)
             return {"ok": True, "kind": "rce", **self.rce_snapshot(session)}
-        if cmd in ("zimsuite", "bug-hunt", "osint",
+        if cmd == "bug-hunt":
+            # The console's own command. Typed at the prompt it does exactly
+            # what the panel's HACK button does — the two are one function, so
+            # a campaign started from the keyboard and one started from the
+            # form cannot drift apart.
+            fresh = any(a in ("--fresh", "-f") for a in args)
+            loop = any(a == "--loop" for a in args)
+            rest = [a for a in args if a not in ("--fresh", "-f", "--loop")]
+            wave: int | None = None
+            stripped: list[str] = []
+            i = 0
+            while i < len(rest):
+                arg = rest[i]
+                if arg == "--wave" or arg.startswith("--wave="):
+                    value = (arg.partition("=")[2] if "=" in arg
+                             else (rest[i + 1] if i + 1 < len(rest) else ""))
+                    if "=" not in arg:
+                        i += 1
+                    if not value.isdigit() or int(value) < 1:
+                        return {"ok": False, "error": (
+                            "--wave takes a wave number of 1 or more — wave 0 "
+                            "is recon and has no briefs to run")}
+                    wave = int(value)
+                else:
+                    stripped.append(arg)
+                i += 1
+            target = " ".join(stripped).strip()
+            if not target:
+                return {"ok": False, "error": (
+                    "/bug-hunt <target> — recon, then the next wave of 10 "
+                    "agents. Flags: --fresh, --wave N, --loop")}
+            return self.hunt_start(session, target, fresh=fresh, loop=loop,
+                                   wave=wave)
+        if cmd == "stop-hunt":
+            return self.hunt_stop(session)
+        if cmd == "summary-hunt":
+            return self.hunt_summary(session)
+        if cmd == "findings":
+            return {"ok": True, "kind": "hunt", **self.hunt_snapshot(session)}
+        if cmd in ("zimsuite", "osint",
                    "leadgen", "shodan-search", "ad", "crack", "payload",
                    "phish", "reverse-engineer", "image-gen", "clip",
-                   "obfuscate", "scope-validator", "findings", "stop-hunt",
-                   "summary-hunt", "report-bug-hunt", "usage", "update",
-                   "mcp", "connect", "voice", "discord-rpc", "rain",
+                   "obfuscate", "scope-validator", "report-bug-hunt", "usage",
+                   "update", "mcp", "connect", "voice", "discord-rpc", "rain",
                    "panes", "save", "load", "exit"):
             return {"ok": False, "error": (
                 f"/{cmd} is not wired into the web front-end yet — it needs a "

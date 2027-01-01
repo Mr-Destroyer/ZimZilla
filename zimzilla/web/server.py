@@ -15,6 +15,12 @@ both directions and deliberately small:
         {"op": "source_models", "source": "nvidia", "session": 1}
         {"op": "source_models_live", "source": "nvidia"}
         {"op": "source_key", "source": "nvidia", "key": "nvapi-…"}
+        {"op": "hunt",     "session": 1}
+        {"op": "hunt_start", "target": "example.com", "fresh": false,
+         "loop": false, "wave": null, "session": 1}
+        {"op": "hunt_stop", "session": 1}
+        {"op": "hunt_campaign", "scope": "example.com", "session": 1}
+        {"op": "hunt_summary", "session": 1}
         {"op": "pentest",  "session": 1}
         {"op": "pentest_act", "action": "click", "x": 120, "y": 340}
         {"op": "pentest_close", "session": 1}
@@ -466,6 +472,46 @@ class WebServer:
                 str(data.get("session_id") or ""))
             await self._send(ws, lock=lock, payload={"type": "command_result",
                                   "command": "/rce close", "result": result})
+            return None
+
+        if op == "hunt":
+            result = self.harness.hunt_snapshot(session)
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/bug-hunt", "result": result})
+            return None
+
+        if op == "hunt_start":
+            result = self.harness.hunt_start(
+                session, str(data.get("target") or ""),
+                fresh=bool(data.get("fresh")),
+                loop=bool(data.get("loop")),
+                wave=(int(data["wave"]) if str(data.get("wave") or "").isdigit()
+                      else None))
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/bug-hunt", "result": result})
+            return None
+
+        if op == "hunt_stop":
+            result = self.harness.hunt_stop(session)
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/stop-hunt", "result": result})
+            return None
+
+        if op == "hunt_campaign":
+            # Reading a campaign off disk is a directory walk over every wave
+            # and every finding, so it runs off the loop: a 278-wave campaign
+            # must not stall the socket for every other session.
+            result = await asyncio.to_thread(
+                self.harness.hunt_campaign, session,
+                str(data.get("scope") or ""))
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/findings", "result": result})
+            return None
+
+        if op == "hunt_summary":
+            result = self.harness.hunt_summary(session)
+            await self._send(ws, lock=lock, payload={"type": "command_result",
+                                  "command": "/summary-hunt", "result": result})
             return None
 
         if op == "effort":

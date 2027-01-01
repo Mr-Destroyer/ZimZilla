@@ -106,6 +106,10 @@ class Session:
     hunt_dir: Path | None = None
     #: The target of the campaign in flight, kept past the run's clearing.
     hunt_target: str = ""
+    #: Set the moment the operator asks for a stop, so the console can say
+    #: "stopping…" while the wave unwinds rather than looking like a button
+    #: that did nothing. Cleared when the campaign closes.
+    hunt_stopping: bool = False
     #: The findings window, while it is open in this session.
     findings_panel: Any = None
 
