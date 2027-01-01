@@ -519,6 +519,123 @@ def test_web_tools(wd: Path) -> None:
           len(got) == 1 and got[0].title == "nginx reverse proxy"
           and got[0].snippet == "A guide to configuring nginx.", str(got))
 
+    # ---- SearXNG: the JSON backend that pages -----------------------------
+    # Measured: of two dozen public instances only searxng.world and
+    # searxng.online answered format=json from this box. The shape below is
+    # what they actually returned.
+    searxng = (
+        '{"query":"nginx reverse proxy","number_of_results":20,'
+        '"results":[{"title":"NGINX Reverse Proxy | F5 Documentation",'
+        '"url":"https://docs.f5.com/nginx/admin-guide/web-server/reverse-proxy/",'
+        '"content":"Configure nginx as a reverse proxy.","engine":"google",'
+        '"score":1.0,"category":"general"},'
+        '{"title":"nginx reverse proxy | Gotify",'
+        '"url":"https://gotify.net/docs/nginx","content":"","engine":"bing"}],'
+        '"unresponsive_engines":[]}'
+    )
+    got = websearch.parse_searxng(searxng)
+    check("searxng: title, url and content are read",
+          len(got) == 2
+          and got[0].url.startswith("https://docs.f5.com/")
+          and got[0].title == "NGINX Reverse Proxy | F5 Documentation"
+          and "reverse proxy" in got[0].snippet, str(got))
+    check("searxng: an empty content is an empty snippet, not a crash",
+          got[1].snippet == "", repr(got[1].snippet))
+    try:
+        websearch.parse_searxng('{"query":"x"}')
+        check("searxng: a response with no results list raises", False, "no raise")
+    except ValueError as e:
+        check("searxng: a response with no results list raises",
+              "results" in str(e), str(e))
+
+    # ---- Bing: HTML, with the click-tracker decoded -----------------------
+    # The href is a bing.com/ck/a tracker whose target is base64url in u=a1...
+    # Left wrapped, every hit would point at bing.com.
+    bing = (
+        '<ol id="b_results">'
+        '<li class="b_algo" data-id iid=SERP.5329>'
+        '<h2><a href="https://www.bing.com/ck/a?!&amp;&amp;p=abc&amp;u=a1'
+        'aHR0cHM6Ly9kb2NzLnB5dGhvbi5vcmcvMy9saWJyYXJ5L2FzeW5jaW8uaHRtbA&amp;ntb=1">'
+        'asyncio &mdash; Asynchronous I/O</a></h2>'
+        '<p class="b_lineclamp2">asyncio is a library to write concurrent code.</p>'
+        '</li>'
+        '<li class="b_algo" data-id iid=SERP.5330>'
+        '<h2><a href="https://realpython.com/async-io-python/">Async IO in Python</a></h2>'
+        '<p>Async IO is a concurrent programming design.</p>'
+        '</li>'
+        '</ol>'
+    )
+    got = websearch.parse_bing(bing)
+    check("bing: the h2 anchor and its p snippet are paired",
+          len(got) == 2
+          and got[0].title == "asyncio — Asynchronous I/O"
+          and got[0].snippet.startswith("asyncio is a library"), str(got))
+    check("bing: the ck/a click-tracker is decoded to the real target",
+          got[0].url == "https://docs.python.org/3/library/asyncio.html",
+          got[0].url)
+    check("bing: a plain href is left alone",
+          got[1].url == "https://realpython.com/async-io-python/", got[1].url)
+    check("bing: a page with no b_algo yields nothing",
+          websearch.parse_bing("<html><body>no results</body></html>") == [])
+
+    # ---- the merge: backends are combined, not raced ----------------------
+    # The old search() returned the first backend that answered and stopped,
+    # which is why a search showed five results while the engine behind it
+    # held fifty. These pin the merge, the dedupe and the early stop.
+    real_backends = dict(websearch._BACKENDS)
+    real_order = websearch._backend_order
+    try:
+        def fake_a(q, t):
+            return [websearch.Result("A one", "https://a.test/1", "sa"),
+                    websearch.Result("A two", "https://a.test/2", "sb")]
+
+        def fake_b(q, t):
+            # /1 again (a duplicate, and with a trailing slash), plus a new one
+            return [websearch.Result("B dup", "https://a.test/1/", "dup"),
+                    websearch.Result("B three", "https://b.test/3", "sc")]
+
+        def fake_dead(q, t):
+            raise websearch.WebError("rate limited")
+
+        websearch._BACKENDS.update(
+            {"fake_a": fake_a, "fake_b": fake_b, "fake_dead": fake_dead})
+        websearch._backend_order = lambda: ["fake_a", "fake_b", "fake_dead"]
+
+        got, who = websearch.search("anything", max_results=10)
+        check("search merges every backend that answers",
+              [r.title for r in got] == ["A one", "A two", "B three"],
+              str([r.title for r in got]))
+        check("search names every backend that contributed",
+              who == "fake_a+fake_b", who)
+        check("search drops a duplicate url across backends",
+              sum(1 for r in got if "a.test/1" in r.url) == 1,
+              str([r.url for r in got]))
+        check("search keeps the higher-ranked backend's copy of a duplicate",
+              got[0].title == "A one", got[0].title)
+
+        # A dead backend is skipped, not fatal, and not named as a source.
+        got, who = websearch.search("anything", max_results=10)
+        check("search skips a failing backend and still answers",
+              len(got) == 3 and "fake_dead" not in who, f"{len(got)} {who}")
+
+        # The walk stops as soon as enough unique hits are in hand.
+        got, who = websearch.search("anything", max_results=2)
+        check("search stops early once max_results is met",
+              len(got) == 2 and who == "fake_a", f"{len(got)} {who}")
+
+        # Every backend failing is still a diagnosable error.
+        websearch._backend_order = lambda: ["fake_dead"]
+        try:
+            websearch.search("anything", max_results=5)
+            check("search raises when every backend fails", False, "no raise")
+        except websearch.WebError as e:
+            check("search raises when every backend fails",
+                  "fake_dead" in str(e) and "rate limited" in str(e), str(e))
+    finally:
+        websearch._BACKENDS.clear()
+        websearch._BACKENDS.update(real_backends)
+        websearch._backend_order = real_order
+
     # ---- the challenge is named, not misreported -------------------------
     challenge = ('<form id="challenge-form" '
                  'action="//duckduckgo.com/anomaly.js?cc=botnet&sv=1">')

@@ -15,11 +15,18 @@ Both halves of that are fixed here, and both are needed:
 * **A blocked backend must say so.** The interstitial is detected by its own
   signature and reported as a rate limit. It is never reported as a format
   change, because it is not one.
-* **One engine cannot carry search.** Three more key-free backends are tried in
-  order — 4get, Mwmbl, RightDao — and the first that answers wins. All four were
-  measured answering from this IP on a day DDG was refusing; every one of them
-  parses with the standard library alone, so no network-facing dependency enters
-  the hot path of every session.
+* **One engine cannot carry search.** More key-free backends are tried in
+  order — SearXNG, Bing, Mwmbl, 4get, RightDao — and their hits are **merged**
+  rather than raced. All of them parse with the standard library alone, so no
+  network-facing dependency enters the hot path of every session.
+
+Merging rather than first-wins is the second half of the fix, and it is the one
+that was measured: Mwmbl answers reliably but returns fifty hits of which the
+caller was shown five, because the chain stopped at the first backend that
+answered. SearXNG is the only backend here that pages (``pageno``, ~20 a page),
+so it is what makes a deep search possible; Bing is the same idea without the
+paging. Both were measured answering from this IP on a day DDG and 4get were
+refusing.
 
 The order is overridable with ``ZIMZILLA_SEARCH_BACKENDS`` (comma-separated
 names) because each of these is somebody else's free service, and which one is
@@ -38,7 +45,9 @@ session authorises any network at all — see the callers in ``tools.py``.
 
 from __future__ import annotations
 
+import base64
 import gzip
+import html
 import io
 import json
 import os
@@ -384,6 +393,149 @@ def parse_rightdao(html: str) -> list[Result]:
     return results
 
 
+# -- SearXNG ----------------------------------------------------------------
+# JSON, and the only backend here that pages: ``pageno`` walks the result set
+# 20 at a time, which is what makes a deep search possible at all. The shape is
+# {"results": [{"title", "url", "content", "engine", ...}], "number_of_results",
+# "unresponsive_engines"}. ``content`` is the snippet; ``engine`` is kept so a
+# hit can say which upstream engine inside the instance found it.
+
+def parse_searxng(payload: str) -> list[Result]:
+    """Extract hits from a SearXNG ``format=json`` response."""
+    data = json.loads(payload)
+    if not isinstance(data, dict):
+        raise ValueError("searxng: expected a JSON object")
+    hits = data.get("results")
+    if not isinstance(hits, list):
+        raise ValueError("searxng: no 'results' list in the response")
+
+    results: list[Result] = []
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        url = str(hit.get("url") or "").strip()
+        title = str(hit.get("title") or "").strip()
+        if not url.startswith(("http://", "https://")) or not title:
+            continue
+        results.append(Result(
+            title=" ".join(title.split()),
+            url=url,
+            snippet=" ".join(str(hit.get("content") or "").split()),
+        ))
+    return results
+
+
+# -- Bing -------------------------------------------------------------------
+# HTML. Each organic hit is an ``<li class="b_algo">`` holding an ``<h2><a>``
+# and a ``<p>`` snippet. Two things make this backend more than a regex:
+#
+# * The href is a ``bing.com/ck/a`` click-tracker whose real target is
+#   base64url in the ``u=a1...`` parameter. Left wrapped, every result would
+#   point at bing.com and ``web_fetch`` would follow a redirect chain.
+# * Without ``setlang``/``cc``/``mkt`` Bing answers in the datacentre's locale
+#   — measured: a query from this box returned Bengali government pages for an
+#   English query. The parameters are what make the answer about the question.
+
+_BING_ENDPOINT = "https://www.bing.com/search?q="
+_BING_LOCALE = "&count={count}&setlang=en&cc=US&mkt=en-US"
+
+
+def _unwrap_bing_url(url: str) -> str:
+    """Decode Bing's ``/ck/a?...&u=a1<base64url>`` click-tracker to its target."""
+    url = html.unescape(url)
+    if "bing.com/ck/a" not in url:
+        return url
+    match = re.search(r"[?&]u=a1([^&]+)", url)
+    if not match:
+        return url
+    token = match.group(1)
+    token += "=" * (-len(token) % 4)  # base64url without padding
+    try:
+        target = base64.urlsafe_b64decode(token).decode("utf-8", "replace")
+    except (ValueError, UnicodeDecodeError):
+        return url
+    return target if target.startswith(("http://", "https://")) else url
+
+
+class _BingParser(HTMLParser):
+    """Pull ``li.b_algo`` hits: the ``h2`` anchor, then the ``p`` snippet."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.hits: list[tuple[str, str, str]] = []  # (url, title, snippet)
+        self._in_hit = False
+        self._depth = 0
+        self._url = ""
+        self._title: list[str] = []
+        self._snippet: list[str] = []
+        self._in_title = False
+        self._in_snippet = False
+
+    @staticmethod
+    def _classes(attrs) -> set[str]:
+        for name, value in attrs:
+            if name == "class" and value:
+                return set(value.split())
+        return set()
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if not self._in_hit:
+            if tag == "li" and "b_algo" in self._classes(attrs):
+                self._in_hit = True
+                self._depth = 1
+                self._url, self._title, self._snippet = "", [], []
+            return
+
+        self._depth += 1
+        if tag == "h2" and not self._url:
+            self._in_title = True
+        elif tag == "a" and self._in_title and not self._url:
+            self._url = next((v for n, v in attrs if n == "href" and v), "")
+        elif tag == "p" and not self._snippet:
+            self._in_snippet = True
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self._title.append(data)
+        elif self._in_snippet:
+            self._snippet.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._in_hit:
+            return
+        if tag == "h2":
+            self._in_title = False
+        elif tag == "p":
+            self._in_snippet = False
+        self._depth -= 1
+        if self._depth > 0:
+            return
+        self.hits.append((
+            self._url,
+            " ".join("".join(self._title).split()),
+            " ".join("".join(self._snippet).split()),
+        ))
+        self._in_hit = False
+        self._in_title = self._in_snippet = False
+
+
+def parse_bing(html_text: str) -> list[Result]:
+    """Extract hits from a Bing results page. Order-preserving."""
+    parser = _BingParser()
+    try:
+        parser.feed(html_text)
+    except Exception:  # noqa: BLE001 - see parse_results
+        pass
+
+    results: list[Result] = []
+    for url, title, snippet in parser.hits:
+        url = _unwrap_bing_url(url)
+        if not url.startswith(("http://", "https://")) or not title:
+            continue
+        results.append(Result(title=title, url=url, snippet=snippet))
+    return results
+
+
 # ---------------------------------------------------------------------------
 # public API
 # ---------------------------------------------------------------------------
@@ -436,6 +588,68 @@ def _search_rightdao(query: str, timeout: float) -> list[Result]:
     return results
 
 
+#: SearXNG instances that answer ``format=json`` from this box. Measured: of
+#: two dozen public instances only these two returned JSON rather than an HTML
+#: page, a 429 or a bot check — the rest are listed in the module docstring's
+#: spirit, i.e. somebody else's free service that may be gone next month.
+_SEARXNG_INSTANCES = ("searxng.world", "searxng.online")
+
+#: How many pages to walk on a SearXNG instance. Each page is ~20 hits, so
+#: three is ~50 — the depth Mwmbl gives in one request, from an engine that
+#: actually ranks by relevance.
+_SEARXNG_MAX_PAGES = 3
+
+
+def _search_searxng(query: str, timeout: float) -> list[Result]:
+    """SearXNG over its JSON API, paging for depth.
+
+    Tries each known instance in turn: they are independent services and one
+    being down says nothing about the other. A page that parses to nothing ends
+    the walk rather than being an error — the instance answered, it just had no
+    more hits.
+    """
+    failures: list[str] = []
+    for host in _SEARXNG_INSTANCES:
+        results: list[Result] = []
+        seen: set[str] = set()
+        try:
+            for page in range(1, _SEARXNG_MAX_PAGES + 1):
+                url = (f"https://{host}/search?q={urllib.parse.quote_plus(query)}"
+                       f"&format=json&pageno={page}")
+                _, _, ctype, text = _request(url, timeout=timeout)
+                if "json" not in ctype:
+                    raise WebError(f"{host} did not answer JSON ({ctype})")
+                try:
+                    page_hits = parse_searxng(text)
+                except (ValueError, json.JSONDecodeError) as e:
+                    raise WebError(f"{host} returned an unrecognised response: {e}") from e
+                fresh = [r for r in page_hits if r.url not in seen]
+                if not fresh:
+                    break
+                for r in fresh:
+                    seen.add(r.url)
+                results.extend(fresh)
+        except WebError as e:
+            failures.append(str(e))
+            continue
+        if results:
+            return results
+        failures.append(f"{host} returned no results")
+    raise WebError("; ".join(failures) or "no searxng instance answered")
+
+
+def _search_bing(query: str, timeout: float) -> list[Result]:
+    """Bing's HTML results page, with the click-tracker URLs decoded."""
+    url = (_BING_ENDPOINT + urllib.parse.quote_plus(query)
+           + _BING_LOCALE.format(count=30))
+    _, _, _, text = _request(url, timeout=timeout)
+    results = parse_bing(text)
+    if not results and "b_algo" not in text:
+        raise WebError("bing returned no parsable results — "
+                       "the results page format may have changed")
+    return results
+
+
 #: name -> the callable that queries it. Each raises WebError on its own
 #: failure so the chain can move on without knowing which kind it was.
 _BACKENDS = {
@@ -443,12 +657,19 @@ _BACKENDS = {
     "4get": _search_4get,
     "mwmbl": _search_mwmbl,
     "rightdao": _search_rightdao,
+    "searxng": _search_searxng,
+    "bing": _search_bing,
 }
 
-#: The order tried when nothing overrides it. DDG leads because its results are
-#: the best of the four when it answers — the point of the chain is that a
-#: refusal there is no longer the end of the search.
-_DEFAULT_BACKEND_ORDER = ("duckduckgo", "4get", "mwmbl", "rightdao")
+#: The order tried when nothing overrides it. SearXNG leads because it is the
+#: only one that both ranks by relevance and pages; Bing second for the same
+#: reason without the paging; Mwmbl third because it answers reliably but its
+#: index is thin and its ranking is not relevance-based. DDG and 4get are kept
+#: last: both are measured refusing this IP, but they are the best of the set
+#: when they do answer, and a refusal costs one request.
+_DEFAULT_BACKEND_ORDER = (
+    "searxng", "bing", "mwmbl", "duckduckgo", "4get", "rightdao",
+)
 
 
 def _backend_order() -> list[str]:
@@ -467,15 +688,42 @@ def _backend_order() -> list[str]:
     return ordered or list(_DEFAULT_BACKEND_ORDER)
 
 
+def _url_key(url: str) -> str:
+    """A URL reduced to what makes two hits the same page.
+
+    The fragment never reaches a server, a trailing slash is the same document,
+    and the host is case-insensitive. Everything else is kept: two different
+    query strings are two different pages, and collapsing them would drop the
+    result the operator actually wanted.
+    """
+    parts = urllib.parse.urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    path = parts.path.rstrip("/") or "/"
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{host}{path}{query}"
+
+
 def search(query: str, max_results: int = 5,
            timeout: float = 15.0) -> tuple[list[Result], str]:
-    """Search the web across the backend chain.
+    """Search the web across the backend chain, merging what they return.
 
-    Returns ``(results, backend_name)`` for the first backend that produced a
-    usable answer — the name so the caller can say which engine answered, since
-    they are not interchangeable and the operator may want to pin one.
+    Returns ``(results, backends)`` where *backends* is a ``+``-joined list of
+    the engines that contributed — the names so the caller can say which
+    answered, since they are not interchangeable and the operator may want to
+    pin one.
 
-    An empty list with a backend name means that backend genuinely had no hits.
+    The backends are asked in order and their hits are **merged**, not raced.
+    The old behaviour returned the first backend that answered and stopped,
+    which is why a search could come back with five results while the engine
+    behind it was holding fifty: the depth was there and was being thrown away.
+    Merging also means a thin index (Mwmbl) is topped up by a ranked one
+    (SearXNG) instead of being the whole answer.
+
+    Duplicates are dropped by URL, keeping the first — which is the
+    higher-ranked backend's copy, and therefore the better snippet. The walk
+    stops as soon as *max_results* unique hits are in hand, so a shallow search
+    still costs one request.
+
     Every backend failing raises ``WebError`` naming each one and why, so a
     total failure is diagnosable rather than a shrug.
     """
@@ -483,20 +731,37 @@ def search(query: str, max_results: int = 5,
     if not query:
         raise WebError("empty query")
 
+    want = max(1, max_results)
     order = _backend_order()
     failures: list[str] = []
+    merged: list[Result] = []
+    seen: set[str] = set()
+    answered: list[str] = []
+
     for name in order:
+        if len(merged) >= want:
+            break
         try:
             results = _BACKENDS[name](query, timeout)
         except WebError as e:
             failures.append(f"{name}: {e}")
             continue
-        # An empty answer is still an answer: this backend worked and found
-        # nothing. Falling through would ask four services the same question
-        # to be told "nothing" four times.
-        return results[: max(1, max_results)], name
+        answered.append(name)
+        for r in results:
+            key = _url_key(r.url)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(r)
+            if len(merged) >= want:
+                break
 
-    raise WebError("every search backend failed — " + "; ".join(failures))
+    if not answered:
+        raise WebError("every search backend failed — " + "; ".join(failures))
+
+    # An empty merged list with a backend name means the engines genuinely had
+    # no hits — a real answer, and different from every engine failing.
+    return merged, "+".join(answered)
 
 
 class _TextExtractor(HTMLParser):

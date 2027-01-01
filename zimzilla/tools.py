@@ -254,7 +254,9 @@ TOOL_SCHEMAS: list[dict] = [
             "Search the web and return titles, URLs and snippets. Use it to "
             "look up anything not in this repository — library APIs, error "
             "messages, current versions, unfamiliar terms. Follow up with "
-            "web_fetch on a result to read the page in full."
+            "web_fetch on a result to read the page in full. Results are "
+            "merged from several engines; ask for more with max_results when "
+            "the first few do not answer the question."
         ),
         "input_schema": {
             "type": "object",
@@ -262,7 +264,9 @@ TOOL_SCHEMAS: list[dict] = [
                 "query": {"type": "string", "description": "The search query."},
                 "max_results": {
                     "type": "integer",
-                    "description": "How many results to return (default 5).",
+                    "description": (
+                        "How many results to return (default 10, max 50)."
+                    ),
                 },
             },
             "required": ["query"],
@@ -2161,10 +2165,13 @@ def _tool_web_search(args: dict, cfg) -> ToolResult:
         return ToolResult("empty query", is_error=True)
 
     try:
-        max_results = int(args.get("max_results") or 5)
+        max_results = int(args.get("max_results") or 10)
     except (TypeError, ValueError):
         return ToolResult("max_results must be an integer", is_error=True)
-    max_results = max(1, min(max_results, 20))
+    # The backends between them hold far more than this — SearXNG pages to ~50
+    # and Mwmbl answers with 50+ in one request — so the ceiling is what the
+    # model can usefully read, not what the engines can supply.
+    max_results = max(1, min(max_results, 50))
 
     # No scope check here: a search query names no host, and the scope guard
     # only ever blocks named hosts. The engine itself is the operator's own
@@ -2178,6 +2185,8 @@ def _tool_web_search(args: dict, cfg) -> ToolResult:
         return ToolResult(f"no results for {query!r} ({backend})")
 
     lines = [f"{len(results)} result(s) for {query!r} via {backend}:", ""]
+    # ``backend`` is the engines that contributed, joined with "+" — say so
+    # rather than letting it read as one engine with a strange name.
     for i, r in enumerate(results, 1):
         lines.append(f"{i}. {r.title}")
         lines.append(f"   {r.url}")
