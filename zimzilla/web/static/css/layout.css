@@ -28,7 +28,7 @@
   height: 46px;
   padding: 0 14px;
   border-bottom: 1px solid var(--line-soft);
-  background: color-mix(in srgb, var(--bg) 88%, var(--primary) 4%);
+  background: color-mix(in srgb, var(--page) 88%, var(--primary) 4%);
   backdrop-filter: blur(12px);
   flex: 0 0 auto;
 }
@@ -226,7 +226,7 @@
   flex-direction: column;
   gap: 1px;
   overflow-y: auto;
-  background: var(--bg);
+  background: var(--page);
   border-right: 1px solid var(--line-soft);
 }
 .rail-right {
@@ -238,7 +238,7 @@
   padding: 12px 14px;
   /* Opaque, not translucent: the matrix rain is a full-screen canvas behind
      the app, and a panel that lets it through turns the numbers into noise. */
-  background: color-mix(in srgb, var(--bg) 97%, var(--primary) 3%);
+  background: color-mix(in srgb, var(--page) 97%, var(--primary) 3%);
 }
 .panel-title {
   margin: 0 0 10px;
@@ -409,7 +409,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: color-mix(in srgb, var(--bg) 98%, var(--primary) 2%);
+  background: color-mix(in srgb, var(--page) 98%, var(--primary) 2%);
 }
 
 .stage-head {
@@ -707,7 +707,7 @@
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--bg) 92%, var(--primary) 4%);
+  background: color-mix(in srgb, var(--page) 92%, var(--primary) 4%);
   flex: 0 0 auto;
   transition: border-color 0.25s, box-shadow 0.25s;
 }
@@ -817,7 +817,7 @@
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--bg) 94%, var(--primary) 4%);
+  background: color-mix(in srgb, var(--page) 94%, var(--primary) 4%);
   backdrop-filter: blur(18px);
   box-shadow: 0 18px 50px color-mix(in srgb, var(--bg) 80%, transparent),
               0 0 0 1px color-mix(in srgb, var(--primary) 8%, transparent);
@@ -1057,7 +1057,7 @@
   padding: 20px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--bg) 96%, var(--primary) 3%);
+  background: color-mix(in srgb, var(--page) 96%, var(--primary) 3%);
   box-shadow: 0 24px 70px color-mix(in srgb, var(--bg) 85%, transparent),
               0 0 0 1px color-mix(in srgb, var(--primary) 10%, transparent);
   animation: modal-in 0.28s var(--ease-out) both;
@@ -1219,7 +1219,7 @@
   flex-direction: column;
   width: var(--wb-w, min(560px, 46vw));
   border-left: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 97%, var(--primary) 3%);
+  background: color-mix(in srgb, var(--page) 97%, var(--primary) 3%);
   box-shadow: -18px 0 50px color-mix(in srgb, var(--bg) 70%, transparent);
   animation: wb-in 0.24s var(--ease-out) both;
 }
@@ -1608,7 +1608,7 @@
   transform: translateX(-50%);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--bg) 96%, var(--primary) 4%);
+  background: color-mix(in srgb, var(--page) 96%, var(--primary) 4%);
   box-shadow: 0 24px 70px color-mix(in srgb, var(--bg) 80%, transparent),
               0 0 0 1px color-mix(in srgb, var(--primary) 8%, transparent);
   animation: term-in 0.22s var(--ease-out) both;
@@ -1813,37 +1813,71 @@
 
 /* ── the bug-hunt console ───────────────────────────────────────────────── */
 
-/* A drawer, like the workbench, but wider: the web needs a square to be a web
- * and the report needs a column to be readable. It docks to the right and the
- * body gives up its width, so the composer stays reachable while a campaign
- * runs — the operator's next action is usually "stop it". */
+/* The console is a workspace, not a drawer. The web needs a square to be a
+ * web, the tracker needs a rail, and the report needs a column — none of that
+ * fits in a 52vw drawer beside a transcript nobody is reading while a campaign
+ * runs. So it takes the screen, and the operator minimises it to the side when
+ * they want the transcript back. */
 .hunt {
   position: fixed;
   top: 46px;
+  left: 0;
   right: 0;
   bottom: 0;
   z-index: 36;
   display: flex;
   flex-direction: column;
-  width: var(--hunt-w, min(680px, 52vw));
+  width: 100%;
   border-left: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 97%, var(--primary) 3%);
+  background: color-mix(in srgb, var(--page) 97%, var(--primary) 3%);
   box-shadow: -18px 0 50px color-mix(in srgb, var(--bg) 70%, transparent);
   animation: wb-in 0.24s var(--ease-out) both;
 }
 :root { --hunt-w: 0px; }
-:root.hunt-open { --hunt-w: min(680px, 52vw); }
+/* Fullscreen: the body does not give up width, because it is not beside the
+ * console — it is behind it. */
+:root.hunt-open { --hunt-w: 0px; }
 :root.hunt-open .rail-right { display: none; }
 :root.hunt-open .body { grid-template-columns: 232px minmax(0, 1fr); }
-/* The console docks the body the same way the workbench does: the transcript
- * gives up exactly the drawer's width, so the composer and the send button
- * stay reachable while a campaign runs. A drawer that covers the one control
- * the operator needs next — stop — is a drawer that has to be closed first. */
 :root.hunt-open .body { margin-right: var(--hunt-w); }
 /* The workbench and the console are both right-docked and both take the
  * transcript's width. With both open the transcript would be a column of
  * single words, so the console wins: it is the one with a campaign running. */
 :root.hunt-open .workbench { display: none; }
+
+/* Minimised: a strip on the right edge, and the transcript gets the screen
+ * back. The operator asked for the console out of the way, not gone — the dot
+ * still says whether a wave is running, and one click restores it. */
+:root.hunt-open.hunt-min { --hunt-w: 34px; }
+:root.hunt-min .hunt {
+  left: auto;
+  width: 34px;
+  border-left: 1px solid var(--line);
+}
+:root.hunt-min .hunt > :not(.hunt-head) { display: none; }
+:root.hunt-min .hunt-head {
+  flex-direction: column;
+  /* Everything at the top: the strip is the full height of the screen, and a
+   * restore button at the bottom of it is a button the operator has to hunt
+   * for. The dot, the label and the two buttons are one cluster. */
+  justify-content: flex-start;
+  height: 100%;
+  padding: 10px 0;
+  border-bottom: none;
+  gap: 10px;
+}
+:root.hunt-min .hunt-title {
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+:root.hunt-min .hunt-label {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  letter-spacing: 0.2em;
+}
+:root.hunt-min .hunt-status { display: none; }
+:root.hunt-min .hunt-head-btns { flex-direction: column; }
 
 .hunt-head {
   display: flex;
@@ -1853,6 +1887,12 @@
   height: 34px;
   padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto;
+}
+.hunt-head-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   flex: 0 0 auto;
 }
 .hunt-title {
@@ -1917,7 +1957,7 @@
   padding: 6px 9px;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--bg) 92%, var(--primary) 8%);
+  background: color-mix(in srgb, var(--page) 92%, var(--primary) 8%);
   color: var(--text);
   font-size: 11.5px;
   outline: none;
@@ -2024,7 +2064,7 @@
   padding: 0;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--bg) 88%, var(--primary) 12%);
+  background: color-mix(in srgb, var(--page) 88%, var(--primary) 12%);
   color: var(--text-faint);
   font-size: 10px;
   line-height: 1;
@@ -2104,7 +2144,7 @@
 }
 
 .hunt-hub {
-  fill: color-mix(in srgb, var(--bg) 88%, var(--primary) 12%);
+  fill: color-mix(in srgb, var(--page) 88%, var(--primary) 12%);
   stroke: var(--primary);
   stroke-width: 1.6;
   filter: drop-shadow(0 0 10px color-mix(in srgb, var(--glow) 45%, transparent));
@@ -2137,7 +2177,7 @@
 
 .hunt-node { cursor: pointer; }
 .hunt-node-dot {
-  fill: color-mix(in srgb, var(--bg) 90%, var(--primary) 10%);
+  fill: color-mix(in srgb, var(--page) 90%, var(--primary) 10%);
   stroke: var(--line);
   stroke-width: 1.2;
   transition: stroke 0.3s, fill 0.3s;
@@ -2439,7 +2479,7 @@
   margin-bottom: 10px;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--bg) 94%, var(--primary) 6%);
+  background: color-mix(in srgb, var(--page) 94%, var(--primary) 6%);
 }
 .hunt-camp-recon summary, .hunt-camp-summary summary {
   padding: 6px 9px;
@@ -2535,7 +2575,7 @@
   z-index: 2;
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--bg) 98%, var(--primary) 2%);
+  background: color-mix(in srgb, var(--page) 98%, var(--primary) 2%);
   animation: ev-in 0.2s var(--ease-out) both;
 }
 .hunt-detail-head {
@@ -2575,25 +2615,12 @@
 @media (max-width: 1100px) {
   .body { grid-template-columns: 200px minmax(0, 1fr); }
   .rail-right { display: none; }
-  /* The console is 52vw of a 1100px screen — 570px — and the transcript is
-   * what is left after the rail. Give the drawer a little less width and the
-   * web a little less height, so the report below it still has a column to be
-   * read in rather than a slit. */
-  :root.hunt-open { --hunt-w: min(560px, 58vw); }
+  /* The console is fullscreen, so it does not narrow — but the web is the one
+   * part of it that is a fixed height, and on a short screen it has to give
+   * height back or the report below it has no room to be read in. */
   .hunt-web { max-height: min(260px, 34vh); }
 }
-/* Below 900px there is no room to dock: the transcript would be a column of
- * single words. The console takes the screen instead and the body keeps its
- * full width underneath. Closing the console is one click, and the stop button
- * lives in the console's own header, so nothing the operator needs is behind
- * the drawer. */
 @media (max-width: 900px) {
-  :root.hunt-open { --hunt-w: 0px; }
-  /* Full width, not 680px: a 220px sliver of transcript beside the drawer is
-   * not a transcript, it is a gutter. The console takes the screen and the
-   * body keeps its full width underneath, so closing the console restores a
-   * readable page rather than a squeezed one. */
-  .hunt { width: 100vw; }
   .hunt-web { max-height: min(220px, 30vh); }
 }
 @media (max-width: 780px) {
@@ -2604,9 +2631,8 @@
   .topbar { gap: 8px; padding: 0 10px; }
   .brand-ver, #chip-effort { display: none; }
   .term { width: calc(100vw - 20px); bottom: 84px; }
-  /* The console is the whole screen here, so the target field gets its own
-   * row instead of fighting the GO button for 200px. */
-  .hunt { width: 100vw; }
+  /* The target field gets its own row instead of fighting the GO button for
+   * 200px, and the web gives up more height again. */
   .hunt-form input[type="text"] { flex: 1 1 100%; }
   .hunt-web { max-height: 200px; }
 }

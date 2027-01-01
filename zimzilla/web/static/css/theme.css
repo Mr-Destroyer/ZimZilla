@@ -18,13 +18,29 @@
 
   /* Derived surfaces. Kept as variables so a theme switch moves the whole
      interface, not just the text. */
-  --surface: color-mix(in srgb, var(--primary) 4%, var(--bg));
-  --surface-2: color-mix(in srgb, var(--primary) 7%, var(--bg));
-  --line: color-mix(in srgb, var(--primary) 18%, transparent);
-  --line-soft: color-mix(in srgb, var(--primary) 9%, transparent);
+  /* The page is not pure black. `--bg` is the palette's own black and the TUI
+   * needs it to be exactly that — a terminal paints its padding in its own
+   * colour and a hardcoded black leaves a frame around the grid. The web has no
+   * such constraint, and #000000 across a full screen reads as a hole rather
+   * than a background: every surface on it has to fight the void to be seen.
+   * `--page` lifts it 10% toward the theme's primary, which is enough to give
+   * the panels something to sit on and still leaves the text at 8.7:1 on the
+   * worst of the three curated themes. */
+  --page: color-mix(in srgb, var(--primary) 10%, var(--bg));
+  --surface: color-mix(in srgb, var(--primary) 10%, var(--bg));
+  --surface-2: color-mix(in srgb, var(--primary) 16%, var(--bg));
+  --line: color-mix(in srgb, var(--primary) 34%, transparent);
+  --line-soft: color-mix(in srgb, var(--primary) 20%, transparent);
   --text: color-mix(in srgb, var(--primary) 92%, white);
-  --text-dim: color-mix(in srgb, var(--primary) 45%, transparent);
-  --text-faint: color-mix(in srgb, var(--primary) 22%, transparent);
+  /* The two dim steps are the whole interface's secondary text — every label,
+   * every meta line, every hint. They were 45% and 22% alpha, which on a black
+   * background is 3.6:1 and 1.6:1: the faint step was effectively invisible and
+   * the dim step failed WCAG AA. These are set against the worst of the three
+   * curated themes (amber, whose yellow is the darkest of the three on a dark
+   * page): 0.88 and 0.76 clear 4.5:1 on all of them with room to spare, and the
+   * faint step is still visibly quieter than the dim one. */
+  --text-dim: color-mix(in srgb, var(--primary) 88%, transparent);
+  --text-faint: color-mix(in srgb, var(--primary) 76%, transparent);
 
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo,
           Consolas, "Liberation Mono", monospace;
@@ -44,7 +60,7 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: var(--bg);
+  background: var(--page);
   color: var(--text);
   font-family: var(--mono);
   font-size: 13px;
@@ -91,12 +107,19 @@ button { cursor: pointer; }
 
 /* ── the ambient layers ─────────────────────────────────────────────────── */
 
+/* The three layers below are atmosphere, and atmosphere that costs legibility
+ * is a bug. Measured on the default theme, they took the page's mean luminance
+ * from 5.90 to 2.89 — scanlines alone were the single biggest darkener in the
+ * interface, more than the background colour itself. They are kept, because
+ * they are what makes the thing look like a terminal, but each is now a hint
+ * rather than a veil. */
+
 #rain {
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  opacity: 0.16;
+  opacity: 0.22;
   transition: opacity 0.6s var(--ease-out);
 }
 #rain.off { opacity: 0; }
@@ -108,8 +131,8 @@ button { cursor: pointer; }
   pointer-events: none;
   background: radial-gradient(
     ellipse at 50% 40%,
-    transparent 35%,
-    color-mix(in srgb, var(--bg) 75%, transparent) 100%
+    transparent 62%,
+    color-mix(in srgb, var(--bg) 32%, transparent) 100%
   );
 }
 
@@ -118,12 +141,15 @@ button { cursor: pointer; }
   inset: 0;
   z-index: 2;
   pointer-events: none;
-  opacity: 0.35;
+  /* 0.35 over a 60% black stripe was a 21% average darkening across the whole
+   * screen. 0.10 over 28% is a texture you notice at the edge of your vision
+   * and never have to read through. */
+  opacity: 0.10;
   background: repeating-linear-gradient(
     to bottom,
     transparent 0px,
     transparent 2px,
-    color-mix(in srgb, var(--bg) 60%, transparent) 3px,
+    color-mix(in srgb, var(--bg) 28%, transparent) 3px,
     transparent 4px
   );
   mix-blend-mode: multiply;
