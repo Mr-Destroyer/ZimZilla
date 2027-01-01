@@ -2190,18 +2190,30 @@ def test_hunt_console() -> None:
     check("hunt: the console escapes what it paints",
           "function esc(text)" in hunt_js)
 
-    # The CSS: the console docks the body the way the workbench does, so the
-    # composer and the stop button stay reachable while a campaign runs.
-    check("css: the console is a right-docked drawer",
+    # The CSS: the console is a workspace, not a drawer. The web needs a square
+    # to be a web, the tracker needs a rail and the report needs a column —
+    # none of that fits in a 52vw drawer beside a transcript nobody is reading
+    # while a campaign runs. It takes the screen, and the operator minimises it
+    # to the side when they want the transcript back.
+    check("css: the console is a fixed overlay",
           ".hunt {" in layout and "position: fixed" in layout)
-    check("css: the console docks the body",
-          ":root.hunt-open .body { margin-right: var(--hunt-w); }" in layout)
-    check("css: the console's width is one number",
-          ":root.hunt-open { --hunt-w:" in layout)
+    check("css: the console takes the whole screen",
+          "left: 0;" in layout and "width: 100%;" in layout)
+    check("css: the console does not squeeze the body",
+          ":root.hunt-open { --hunt-w: 0px; }" in layout)
     check("css: the right rail steps aside for the console",
           ":root.hunt-open .rail-right { display: none; }" in layout)
     check("css: the console wins over the workbench",
           ":root.hunt-open .workbench { display: none; }" in layout)
+    check("css: the console minimises to a strip",
+          ":root.hunt-open.hunt-min { --hunt-w: 34px; }" in layout
+          and ":root.hunt-min .hunt {" in layout)
+    check("css: a minimised console hides everything but its head",
+          ":root.hunt-min .hunt > :not(.hunt-head) { display: none; }" in layout)
+    check("css: a minimised console gives the body its width back",
+          ":root.hunt-min .hunt {" in layout and "width: 34px;" in layout)
+    check("css: a minimised console turns its label on its side",
+          "writing-mode: vertical-rl;" in layout)
     check("css: the tracker is a strip, not a column",
           "grid-template-columns: repeat(5, minmax(0, 1fr))" in layout)
     check("css: the web can collapse to a strip",
@@ -2213,21 +2225,198 @@ def test_hunt_console() -> None:
     check("css: a finding node flashes",
           "@keyframes hunt-node-flash" in layout)
 
-    # The console has to survive a narrow window. Below 1100px it narrows and
-    # the web gives back height; below 900px there is no room to dock at all,
-    # so the drawer takes the screen and the body keeps its full width.
+    # The console is fullscreen, so it does not narrow — but the web is the one
+    # part of it that is a fixed height, and on a short screen it has to give
+    # height back or the report below it has no room to be read in.
     narrow = layout[layout.index("@media (max-width: 1100px)"):]
-    check("css: the console narrows on a small screen",
-          ":root.hunt-open { --hunt-w: min(560px, 58vw); }" in narrow)
     check("css: the web gives back height on a small screen",
           ".hunt-web { max-height: min(260px, 34vh); }" in narrow)
-    check("css: below 900px the console stops docking",
+    check("css: the web gives back more height below 900px",
           "@media (max-width: 900px)" in narrow
-          and ":root.hunt-open { --hunt-w: 0px; }" in narrow)
-    check("css: below 900px the console takes the screen",
-          ".hunt { width: 100vw; }" in narrow)
+          and ".hunt-web { max-height: min(220px, 30vh); }" in narrow)
     check("css: the target field gets its own row on a phone",
           '.hunt-form input[type="text"] { flex: 1 1 100%; }' in narrow)
+
+    # The client half of the minimise: the button exists, it is wired, and the
+    # state is a class on :root so the CSS and the JS cannot drift apart.
+    check("client: the console has a minimise button",
+          'id="hunt-min"' in html)
+    check("client: the minimise button is wired",
+          "H.getHuntEl('hunt-min').onclick" in main)
+    check("client: minimising is a class on the root",
+          "classList.toggle('hunt-min'" in hunt_js)
+    check("client: opening the console un-minimises it",
+          "setMinimised(false)" in hunt_js)
+    check("client: closing the console clears the minimise",
+          "classList.remove('hunt-min')" in hunt_js)
+
+
+def test_legibility() -> None:
+    """The interface has to be readable, and that is a number, not an opinion.
+
+    The complaint was "it looks too dark". It was measurable: the two dim text
+    steps were 45% and 22% alpha, which on a black page is 3.6:1 and 1.6:1 —
+    the faint step was effectively invisible and the dim step failed WCAG AA.
+    The ambient layers made it worse: scanlines alone took the page's mean
+    luminance from 5.90 to 2.89, more than the background colour itself.
+
+    These pin the fix. The contrast maths is done here rather than in a browser
+    so the test needs no browser, and it is done against the *worst* of the
+    three curated themes — amber, whose yellow is the darkest on a dark page —
+    so a theme that passes cannot be one that only passes on cyan.
+    """
+    static = ROOT / "zimzilla" / "web" / "static"
+    theme = (static / "css" / "theme.css").read_text()
+    layout = (static / "css" / "layout.css").read_text()
+
+    def _lum(rgb):
+        def f(v):
+            v /= 255
+            return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+        r, g, b = rgb
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+
+    def _ratio(fg, bg):
+        l1, l2 = _lum(fg), _lum(bg)
+        hi, lo = max(l1, l2), min(l1, l2)
+        return (hi + 0.05) / (lo + 0.05)
+
+    def _mix(a, b, pct):
+        return tuple(a[i] * pct + b[i] * (1 - pct) for i in range(3))
+
+    # The alphas the stylesheet actually declares, read out of it rather than
+    # duplicated here — a test that hardcodes its own copy passes after the
+    # stylesheet drifts.
+    import re
+    def _alpha(var: str) -> float:
+        m = re.search(rf"--{var}: color-mix\(in srgb, var\(--primary\) (\d+)%",
+                      theme)
+        return int(m.group(1)) / 100 if m else 0.0
+
+    dim_a = _alpha("text-dim")
+    faint_a = _alpha("text-faint")
+    check("legibility: the dim step is declared as an alpha",
+          dim_a > 0, str(dim_a))
+    check("legibility: the faint step is declared as an alpha",
+          faint_a > 0, str(faint_a))
+
+    # The page is lifted off pure black, and the lift is a variable so a theme
+    # switch moves it too.
+    check("legibility: the page is not pure black",
+          "--page: color-mix(in srgb, var(--primary)" in theme)
+    check("legibility: the body paints the lifted page",
+          "background: var(--page);" in theme)
+    check("legibility: the rails paint the lifted page",
+          "background: var(--page);" in layout)
+
+    # The lift is read out of the stylesheet, not duplicated here: a test that
+    # hardcodes its own copy keeps passing after the stylesheet drifts.
+    m = re.search(r"--page: color-mix\(in srgb, var\(--primary\) (\d+)%", theme)
+    page_a = int(m.group(1)) / 100 if m else 0.0
+    check("legibility: the page lift is declared", page_a > 0, str(page_a))
+
+    # Every curated theme, against the page it actually renders on.
+    themes = {"green": (0, 255, 65), "amber": (255, 176, 0),
+              "cyan": (0, 255, 213)}
+    for name, primary in themes.items():
+        page = _mix(primary, (0, 0, 0), page_a)
+        dim = _ratio(_mix(primary, page, dim_a), page)
+        faint = _ratio(_mix(primary, page, faint_a), page)
+        check(f"legibility: {name} dim text clears WCAG AA",
+              dim >= 4.5, f"{dim:.2f}:1")
+        check(f"legibility: {name} faint text clears WCAG AA",
+              faint >= 4.5, f"{faint:.2f}:1")
+        # The steps still have to be steps: a faint that is as bright as the
+        # dim is a hierarchy that has been flattened to pass a test.
+        check(f"legibility: {name} faint is quieter than dim",
+              faint < dim, f"{faint:.2f} vs {dim:.2f}")
+
+    # Surfaces sit ON the page, not under it. Every panel used to be painted
+    # from `--bg` — pure black — at 2–4% primary, which after the page was
+    # lifted made every panel a darker hole than the page it sat on. The
+    # hierarchy was inverted: the background was brighter than the cards.
+    check("legibility: panels are painted from the page, not from black",
+          "var(--bg) 97%, var(--primary) 3%" not in layout
+          and "var(--page) 97%, var(--primary) 3%" in layout)
+    check("legibility: the stage is painted from the page",
+          "var(--page) 98%, var(--primary) 2%" in layout)
+    # The two remaining `--bg` surfaces are deliberate dark backdrops, not
+    # panels: the modal scrim (which has to dim the page behind it) and the
+    # screenshot well (which has to be darker than the picture it frames).
+    # Anything else painted from pure black is the inversion coming back.
+    bg_surfaces = [ln.strip() for ln in layout.splitlines()
+                   if "background: color-mix(in srgb, var(--bg) " in ln]
+    check("legibility: only the scrim and the shot well are painted from black",
+          len(bg_surfaces) == 2, f"{len(bg_surfaces)}: {bg_surfaces}")
+
+    # The ambient layers are atmosphere, not a veil. Scanlines were the single
+    # biggest darkener in the interface.
+    check("legibility: the scanlines are a hint, not a veil",
+          "opacity: 0.10;" in theme)
+    check("legibility: the scanline stripe is lighter",
+          "color-mix(in srgb, var(--bg) 28%, transparent) 3px" in theme)
+    check("legibility: the vignette does not swallow the edges",
+          "color-mix(in srgb, var(--bg) 32%, transparent) 100%" in theme)
+
+
+def test_first_turn_warmup() -> None:
+    """The first turn of a session must not pay the SDK import.
+
+    The complaint was "the first request of the model takes like 10 seconds to
+    load on both web and zimzilla". It was two costs, serialized:
+
+    1. ``import anthropic`` — measured 2.2–5.7s on this machine, done lazily
+       inside ``_stream_once``, so it landed after the operator pressed send.
+    2. The launch-time update check — a ``git fetch`` that measured 3.2–8.0s.
+       It ran *before* the warm-up thread was started, so the import did not
+       even begin until the fetch was over and the two added up.
+
+    The fix is ordering: start the warm-up at the top of ``main``, before the
+    update check, so the two overlap. These pin that ordering, because it is
+    invisible in the code and trivially undone by moving one line.
+    """
+    import re
+
+    main_src = (ROOT / "zimzilla" / "__main__.py").read_text()
+    agent_src = (ROOT / "zimzilla" / "agent.py").read_text()
+    server_src = (ROOT / "zimzilla" / "web" / "server.py").read_text()
+
+    # The warm-up is started before the update check, not after it. Both
+    # markers must exist, and the warm-up must come first.
+    warm_at = main_src.find("agent_mod.start_warm_imports()")
+    update_at = main_src.find("update_mod.run(")
+    check("warmup: main starts the warm-up", warm_at != -1)
+    check("warmup: main runs the update check", update_at != -1)
+    check("warmup: the warm-up starts before the update check",
+          warm_at != -1 and update_at != -1 and warm_at < update_at,
+          f"warm at {warm_at}, update at {update_at}")
+
+    # The warm-up is idempotent, so the front-ends can call it again without
+    # spawning a second thread — and so a launch that went through `main` does
+    # not pay for two.
+    check("warmup: start_warm_imports is guarded by a lock",
+          "_WARM_LOCK" in agent_src and "with _WARM_LOCK:" in agent_src)
+    check("warmup: start_warm_imports is idempotent",
+          "_WARM_STARTED" in agent_src)
+
+    # Both front-ends still call it, so a session that never went through
+    # `main` (a test, an embedder) is warmed too.
+    check("warmup: the web server starts the warm-up",
+          "start_warm_imports()" in server_src)
+    check("warmup: the TUI starts the warm-up",
+          "start_warm_imports()" in main_src)
+
+    # The transport under the SDK is warmed too. Building the client imports
+    # httpcore2, which measured 0.15–0.26s and used to land on the first turn
+    # because `Agent.client` is a lazy property.
+    check("warmup: the HTTP transport is warmed with the SDK",
+          "import httpcore2" in agent_src)
+
+    # And the warm-up must never be able to break a launch.
+    warm_body = agent_src[agent_src.find("def warm_imports"):]
+    warm_body = warm_body[:warm_body.find("\n_WARM_STARTED")]
+    check("warmup: a failed import cannot break startup",
+          "except Exception:" in warm_body)
 
 
 # ---------------------------------------------------------------------------
@@ -2262,6 +2451,8 @@ def main() -> int:
         test_workbench_client,
         test_terminal_client,
         test_hunt_console,
+        test_legibility,
+        test_first_turn_warmup,
     ]
     for fn in tests:
         try:
