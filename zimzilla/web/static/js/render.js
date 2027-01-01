@@ -516,6 +516,20 @@ export function renderThemeGrid() {
     btn.onclick = () => window.__zim.setTheme(name);
     grid.appendChild(btn);
   }
+  // `system` is offered first, before the colours: it is the one entry that
+  // is not a fixed palette but "whatever the desktop is using", and burying it
+  // among the colour names would read as one more colour. Its dot is the
+  // palette it would actually paint, so the swatch is not a guess.
+  if (state.themes.includes('system')) {
+    const btn = document.createElement('button');
+    btn.className = 'theme-swatch' + (state.theme === 'system' ? ' active' : '');
+    const dot = state.systemSwatch || state.palette?.primary || '#00ff41';
+    btn.innerHTML = `<span class="swatch-dot" style="background:${dot};color:${dot}"></span>`
+      + '<span>system</span>';
+    btn.title = 'the desktop theme — read from the terminal palette';
+    btn.onclick = () => window.__zim.setTheme('system');
+    grid.appendChild(btn);
+  }
   for (const name of state.themeSuggestions.slice(0, 9)) {
     if (curated.includes(name)) continue;
     const btn = document.createElement('button');

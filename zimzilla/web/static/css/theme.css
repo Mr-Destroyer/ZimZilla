@@ -23,12 +23,18 @@
    * colour and a hardcoded black leaves a frame around the grid. The web has no
    * such constraint, and #000000 across a full screen reads as a hole rather
    * than a background: every surface on it has to fight the void to be seen.
-   * `--page` lifts it 10% toward the theme's primary, which is enough to give
-   * the panels something to sit on and still leaves the text at 8.7:1 on the
+   * `--page` lifts it 13% toward the theme's primary, which is enough to give
+   * the panels something to sit on and still leaves the text at 8.0:1 on the
    * worst of the three curated themes. */
-  --page: color-mix(in srgb, var(--primary) 10%, var(--bg));
-  --surface: color-mix(in srgb, var(--primary) 10%, var(--bg));
-  --surface-2: color-mix(in srgb, var(--primary) 16%, var(--bg));
+  --page: color-mix(in srgb, var(--primary) 13%, var(--bg));
+  /* The three steps of the hierarchy, and they have to be three *different*
+   * colours. `--surface` used to be declared identically to `--page` (both
+   * 10%), so every card, every tool output, every modal body was painted the
+   * exact colour of the page behind it — the panels were not translucent, they
+   * were invisible, and the interface read as one flat sheet. 13 / 20 / 28 is
+   * a step you can see at a glance without any of them becoming a bright box. */
+  --surface: color-mix(in srgb, var(--primary) 20%, var(--bg));
+  --surface-2: color-mix(in srgb, var(--primary) 28%, var(--bg));
   --line: color-mix(in srgb, var(--primary) 34%, transparent);
   --line-soft: color-mix(in srgb, var(--primary) 20%, transparent);
   --text: color-mix(in srgb, var(--primary) 92%, white);
@@ -37,10 +43,10 @@
    * background is 3.6:1 and 1.6:1: the faint step was effectively invisible and
    * the dim step failed WCAG AA. These are set against the worst of the three
    * curated themes (amber, whose yellow is the darkest of the three on a dark
-   * page): 0.88 and 0.76 clear 4.5:1 on all of them with room to spare, and the
+   * page): 0.90 and 0.80 clear 4.5:1 on all of them with room to spare, and the
    * faint step is still visibly quieter than the dim one. */
-  --text-dim: color-mix(in srgb, var(--primary) 88%, transparent);
-  --text-faint: color-mix(in srgb, var(--primary) 76%, transparent);
+  --text-dim: color-mix(in srgb, var(--primary) 90%, transparent);
+  --text-faint: color-mix(in srgb, var(--primary) 80%, transparent);
 
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo,
           Consolas, "Liberation Mono", monospace;
@@ -131,8 +137,8 @@ button { cursor: pointer; }
   pointer-events: none;
   background: radial-gradient(
     ellipse at 50% 40%,
-    transparent 62%,
-    color-mix(in srgb, var(--bg) 32%, transparent) 100%
+    transparent 66%,
+    color-mix(in srgb, var(--bg) 24%, transparent) 100%
   );
 }
 
@@ -142,14 +148,14 @@ button { cursor: pointer; }
   z-index: 2;
   pointer-events: none;
   /* 0.35 over a 60% black stripe was a 21% average darkening across the whole
-   * screen. 0.10 over 28% is a texture you notice at the edge of your vision
+   * screen. 0.07 over 22% is a texture you notice at the edge of your vision
    * and never have to read through. */
-  opacity: 0.10;
+  opacity: 0.07;
   background: repeating-linear-gradient(
     to bottom,
     transparent 0px,
     transparent 2px,
-    color-mix(in srgb, var(--bg) 28%, transparent) 3px,
+    color-mix(in srgb, var(--bg) 22%, transparent) 3px,
     transparent 4px
   );
   mix-blend-mode: multiply;

@@ -28,7 +28,7 @@
   height: 46px;
   padding: 0 14px;
   border-bottom: 1px solid var(--line-soft);
-  background: color-mix(in srgb, var(--page) 88%, var(--primary) 4%);
+  background: var(--surface);
   backdrop-filter: blur(12px);
   flex: 0 0 auto;
 }
@@ -238,7 +238,7 @@
   padding: 12px 14px;
   /* Opaque, not translucent: the matrix rain is a full-screen canvas behind
      the app, and a panel that lets it through turns the numbers into noise. */
-  background: color-mix(in srgb, var(--page) 97%, var(--primary) 3%);
+  background: var(--surface);
 }
 .panel-title {
   margin: 0 0 10px;
@@ -409,7 +409,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: color-mix(in srgb, var(--page) 98%, var(--primary) 2%);
+  background: var(--page);
 }
 
 .stage-head {
@@ -707,7 +707,7 @@
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--page) 92%, var(--primary) 4%);
+  background: var(--surface);
   flex: 0 0 auto;
   transition: border-color 0.25s, box-shadow 0.25s;
 }
@@ -817,7 +817,7 @@
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--page) 94%, var(--primary) 4%);
+  background: var(--surface);
   backdrop-filter: blur(18px);
   box-shadow: 0 18px 50px color-mix(in srgb, var(--bg) 80%, transparent),
               0 0 0 1px color-mix(in srgb, var(--primary) 8%, transparent);
@@ -1057,7 +1057,7 @@
   padding: 20px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--page) 96%, var(--primary) 3%);
+  background: var(--surface);
   box-shadow: 0 24px 70px color-mix(in srgb, var(--bg) 85%, transparent),
               0 0 0 1px color-mix(in srgb, var(--primary) 10%, transparent);
   animation: modal-in 0.28s var(--ease-out) both;
@@ -1091,7 +1091,7 @@
   padding: 12px;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-md);
-  background: var(--surface);
+  background: var(--surface-2);
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--text-dim);
@@ -1219,7 +1219,7 @@
   flex-direction: column;
   width: var(--wb-w, min(560px, 46vw));
   border-left: 1px solid var(--line);
-  background: color-mix(in srgb, var(--page) 97%, var(--primary) 3%);
+  background: var(--surface);
   box-shadow: -18px 0 50px color-mix(in srgb, var(--bg) 70%, transparent);
   animation: wb-in 0.24s var(--ease-out) both;
 }
@@ -1608,7 +1608,7 @@
   transform: translateX(-50%);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--page) 96%, var(--primary) 4%);
+  background: var(--surface);
   box-shadow: 0 24px 70px color-mix(in srgb, var(--bg) 80%, transparent),
               0 0 0 1px color-mix(in srgb, var(--primary) 8%, transparent);
   animation: term-in 0.22s var(--ease-out) both;
@@ -1829,7 +1829,7 @@
   flex-direction: column;
   width: 100%;
   border-left: 1px solid var(--line);
-  background: color-mix(in srgb, var(--page) 97%, var(--primary) 3%);
+  background: var(--surface);
   box-shadow: -18px 0 50px color-mix(in srgb, var(--bg) 70%, transparent);
   animation: wb-in 0.24s var(--ease-out) both;
 }
@@ -1957,7 +1957,7 @@
   padding: 6px 9px;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--page) 92%, var(--primary) 8%);
+  background: var(--surface-2);
   color: var(--text);
   font-size: 11.5px;
   outline: none;
@@ -2064,7 +2064,7 @@
   padding: 0;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--page) 88%, var(--primary) 12%);
+  background: var(--surface-2);
   color: var(--text-faint);
   font-size: 10px;
   line-height: 1;
@@ -2479,7 +2479,7 @@
   margin-bottom: 10px;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--page) 94%, var(--primary) 6%);
+  background: var(--surface-2);
 }
 .hunt-camp-recon summary, .hunt-camp-summary summary {
   padding: 6px 9px;
@@ -2575,7 +2575,7 @@
   z-index: 2;
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--page) 98%, var(--primary) 2%);
+  background: var(--surface);
   animation: ev-in 0.2s var(--ease-out) both;
 }
 .hunt-detail-head {

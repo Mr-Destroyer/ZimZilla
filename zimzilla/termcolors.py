@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .termbg import _scale, is_dark, query
 
@@ -122,3 +123,124 @@ def detect_colors(timeout: float = 0.4) -> TerminalColors | None:
     """
     colors = parse_colors(query(_payload(), timeout=timeout))
     return colors if colors.any() else None
+
+
+# ---------------------------------------------------------------------------
+# the same palette, read from disk — for a front-end with no terminal
+# ---------------------------------------------------------------------------
+#
+# `detect_colors` asks the tty, which is the right answer for the TUI: the
+# terminal is the thing painting the colours, so it is the authority. The web
+# front-end has no tty at all — it is a browser talking to a server — so the
+# OSC query returns nothing and `system` would silently fall back to green.
+#
+# The colours are still on disk. omarchy's `aether` writes the generated scheme
+# to `~/.local/state/omarchy/current/theme/colors.toml` and then renders it into
+# every terminal's config, so the file is the same palette the terminal is
+# using. Reading it is what makes `system` mean the same thing in the browser
+# as it does in the TUI.
+
+#: Where omarchy keeps the active theme. `current` is a symlink to the theme
+#: directory, so this follows a theme switch with no restart.
+_OMARCHY_THEME = Path.home() / ".local" / "state" / "omarchy" / "current" / "theme"
+
+#: The scheme file, in the order they are tried. `colors.toml` is the source
+#: aether generates from; the terminal configs are the rendered copies, and are
+#: read only if the source is missing — a hand-edited terminal config is still
+#: a better answer than green.
+_SCHEME_FILES = ("colors.toml", "alacritty.toml", "ghostty.conf", "kitty.conf")
+
+#: `colors.toml` key -> ANSI slot. The eight normal slots, then the eight
+#: bright ones. `black`/`white` are slots 0 and 7, not the background and
+#: foreground — those are their own keys.
+_TOML_SLOTS = {
+    "black": 0, "red": 1, "green": 2, "yellow": 3,
+    "blue": 4, "magenta": 5, "cyan": 6, "white": 7,
+    "bright_black": 8, "bright_red": 9, "bright_green": 10,
+    "bright_yellow": 11, "bright_blue": 12, "bright_magenta": 13,
+    "bright_cyan": 14, "bright_white": 15,
+}
+
+#: `key = "#rrggbb"` in a TOML file, and `key #rrggbb` in a kitty/ghostty one.
+#: One pattern for both: the `=` is optional and the quotes are stripped after.
+_KV = re.compile(r"^\s*([a-z_0-9]+)\s*=?\s*[\"']?#([0-9a-fA-F]{6})[\"']?\s*$")
+
+#: ghostty's `palette = 3=#cdf5ff` — the slot index is part of the value, so it
+#: needs its own pattern rather than a key in `_TOML_SLOTS`.
+_GHOSTTY_SLOT = re.compile(r"^\s*palette\s*=\s*(\d+)\s*=\s*#([0-9a-fA-F]{6})\s*$")
+
+
+def _parse_scheme(text: str) -> TerminalColors:
+    """Pull a :class:`TerminalColors` out of a theme file's text.
+
+    Pure, so the suite can test it against a captured file. Unknown keys are
+    ignored rather than rejected: a theme file carries far more than the
+    palette (selection colours, cursor, borders) and none of it is an error.
+    """
+    found: dict[str, str] = {}
+    ansi: dict[int, str] = {}
+    for line in text.splitlines():
+        m = _GHOSTTY_SLOT.match(line)
+        if m:
+            slot = int(m.group(1))
+            if 0 <= slot < ANSI_SLOTS:
+                ansi.setdefault(slot, "#" + m.group(2).lower())
+            continue
+        m = _KV.match(line)
+        if m:
+            found.setdefault(m.group(1).lower(), "#" + m.group(2).lower())
+
+    for key, slot in _TOML_SLOTS.items():
+        if key in found:
+            ansi.setdefault(slot, found[key])
+    # alacritty/kitty spell the bright slots `color8`..`color15` or
+    # `bright0`..`bright7`; ghostty spells them `palette = N=#rrggbb`.
+    for i in range(8):
+        for key in (f"color{i + 8}", f"bright{i}"):
+            if key in found and (i + 8) not in ansi:
+                ansi[i + 8] = found[key]
+    for i in range(8):
+        for key in (f"color{i}", f"regular{i}"):
+            if key in found and i not in ansi:
+                ansi[i] = found[key]
+
+    return TerminalColors(bg=found.get("background"),
+                          fg=found.get("foreground"), ansi=ansi)
+
+
+def desktop_colors(theme_dir: Path | None = None) -> TerminalColors | None:
+    """The desktop's current palette, read from disk. None when there is none.
+
+    This is the web front-end's stand-in for :func:`detect_colors`: the same
+    colours, from the same place the terminal got them, without a tty to ask.
+    Best-effort in exactly the same way — a machine with no omarchy theme, an
+    unreadable file, or a file with no colours in it all yield ``None``, and
+    the caller falls back to the default palette.
+
+    The files are *merged*, not first-one-wins: `colors.toml` is the generated
+    source and carries the semantic keys, but it has no `black`/`white`/
+    `bright_black`/`bright_white` — it spells those `background`,
+    `foreground`, `muted` and `bright_foreground`. The rendered terminal configs
+    have all sixteen slots. Reading only the first file that answers would leave
+    four slots to fall back on green, which is a palette that is half one theme
+    and half another.
+    """
+    base = theme_dir or _OMARCHY_THEME
+    bg: str | None = None
+    fg: str | None = None
+    ansi: dict[int, str] = {}
+    for name in _SCHEME_FILES:
+        try:
+            text = (base / name).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        colors = _parse_scheme(text)
+        bg = bg or colors.bg
+        fg = fg or colors.fg
+        for slot, color in colors.ansi.items():
+            ansi.setdefault(slot, color)
+        if bg and fg and len(ansi) >= ANSI_SLOTS:
+            break
+    if not (bg or fg or ansi):
+        return None
+    return TerminalColors(bg=bg, fg=fg, ansi=ansi)

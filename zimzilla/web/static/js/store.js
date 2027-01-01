@@ -16,6 +16,10 @@ export const state = {
   theme: 'green',
   themes: [],
   themeSuggestions: [],
+  // The colour the `system` swatch should be painted, so the theme panel can
+  // show what `system` would actually look like rather than a guess. It is the
+  // desktop palette's foreground, which is what `system` uses as its primary.
+  systemSwatch: '',
   modes: {},
   mode: 'auto',
   model: '',

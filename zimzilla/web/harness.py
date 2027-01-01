@@ -42,6 +42,7 @@ from .. import sources as sources_mod
 from .. import theme as theme_mod
 from ..agent import Agent
 from ..config import MODES, Config
+from ..termcolors import desktop_colors
 from ..theme import Palette, get_palette, is_custom, set_current_theme
 from .bus import EventBus
 
@@ -187,7 +188,14 @@ class WebHarness:
         self.skills = skills_mod.Selection(state_dir=Path(cfg.state_dir))
         self._skills: list = []
         self.theme_name = cfg.theme
-        self.palette = get_palette(cfg.theme)
+        # The web has no tty, so `detect_colors` — the TUI's OSC query — has
+        # nothing to ask. `desktop_colors` reads the same palette off disk
+        # instead, which is what makes `system` mean the same thing in the
+        # browser as it does in the terminal. Without it `system` silently
+        # fell back to green, because `get_palette` with no colours returns
+        # the default palette.
+        self.term_colors = desktop_colors()
+        self.palette = get_palette(cfg.theme, colors=self.term_colors)
         #: permission id -> future resolved by the WS handler
         self._perms: dict[str, asyncio.Future] = {}
         #: uid -> the task running that session's turn
@@ -315,6 +323,11 @@ class WebHarness:
             "theme": self.theme_name,
             "themes": list(theme_mod.THEME_NAMES),
             "theme_suggestions": list(theme_mod.THEME_SUGGESTIONS),
+            # What the `system` swatch should be painted. The panel offers
+            # `system` as a theme, and a swatch that is a guess is worse than
+            # no swatch: this is the desktop palette's foreground, which is
+            # exactly what `system` uses as its primary.
+            "system_swatch": self.system_swatch(),
             "modes": {k: {"label": v["label"], "blurb": v["blurb"]}
                       for k, v in MODES.items()},
             "mode": active.cfg.mode,
@@ -366,9 +379,23 @@ class WebHarness:
         for uid in list(self.bus._subs):  # noqa: SLF001 - same package
             self.bus.publish(uid, payload)
 
+    def system_swatch(self) -> str:
+        """The colour the `system` swatch is painted, or "" when there is none.
+
+        The desktop palette's foreground, which is what `system_palette` uses
+        as its primary — so the swatch is the theme, not a guess at it. Empty
+        when the desktop reported nothing, and the client falls back to the
+        active palette's primary.
+        """
+        colors = self.term_colors
+        if colors is None:
+            return ""
+        return colors.fg or colors.ansi.get(7) or ""
+
     def broadcast_theme(self) -> None:
         payload = {"type": "theme", "palette": palette_dict(self.palette),
-                   "name": self.theme_name}
+                   "name": self.theme_name,
+                   "system_swatch": self.system_swatch()}
         for uid in list(self.bus._subs):  # noqa: SLF001
             self.bus.publish(uid, payload)
 
@@ -599,11 +626,17 @@ class WebHarness:
         if name not in theme_mod.THEME_NAMES and not is_custom(name):
             return {"ok": False, "error": f"unknown theme: {name}"}
         self.theme_name = name
-        self.palette = get_palette(name)
+        # Re-read the desktop palette on every switch rather than caching it
+        # from boot: a theme generator re-themes the desktop while the server
+        # is running, and `system` is supposed to follow it. It is one small
+        # file read, and only on a switch.
+        if name == theme_mod.SYSTEM_THEME:
+            self.term_colors = desktop_colors()
+        self.palette = get_palette(name, colors=self.term_colors)
         set_current_theme(name)
         self.broadcast_theme()
         return {"ok": True, "palette": palette_dict(self.palette),
-                "name": name}
+                "name": name, "system_swatch": self.system_swatch()}
 
     def set_mode(self, session, mode: str) -> dict:
         mode = (mode or "").strip().lower()

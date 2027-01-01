@@ -54,7 +54,11 @@ function handleEvent(msg) {
       break;
 
     case 'theme':
-      set({ palette: msg.palette, theme: msg.name }, 'theme');
+      set({
+        palette: msg.palette,
+        theme: msg.name,
+        systemSwatch: msg.system_swatch || state.systemSwatch,
+      }, 'theme');
       R.applyPalette(msg.palette);
       R.renderThemeGrid();
       themeSweep();
@@ -370,6 +374,7 @@ function applyState(s) {
     theme: s.theme,
     themes: s.themes || [],
     themeSuggestions: s.theme_suggestions || [],
+    systemSwatch: s.system_swatch || '',
     modes: s.modes || {},
     mode: s.mode,
     model: s.model,
@@ -688,7 +693,11 @@ function handleCommandResult(msg) {
         R.appendMessage({ role: 'sys',
           text: `thinking ${res.show_thinking ? 'shown' : 'hidden'}`, level: 'ok' });
       } else if (res.palette) {
-        set({ palette: res.palette, theme: res.name }, 'theme');
+        set({
+          palette: res.palette,
+          theme: res.name,
+          systemSwatch: res.system_swatch || state.systemSwatch,
+        }, 'theme');
         R.applyPalette(res.palette);
         R.renderThemeGrid();
         themeSweep();
@@ -1134,6 +1143,7 @@ const PALETTE_ITEMS = [
   { cmd: '/theme amber', desc: 'amber palette' },
   { cmd: '/theme cyan', desc: 'cyan palette' },
   { cmd: '/theme green', desc: 'green palette' },
+  { cmd: '/theme system', desc: 'the desktop theme' },
   { cmd: '/clear', desc: 'wipe the transcript' },
   { cmd: '/compact', desc: 'summarise history' },
   { cmd: '/cost', desc: 'session accounting' },

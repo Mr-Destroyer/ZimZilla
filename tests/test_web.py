@@ -2335,11 +2335,59 @@ def test_legibility() -> None:
     # from `--bg` — pure black — at 2–4% primary, which after the page was
     # lifted made every panel a darker hole than the page it sat on. The
     # hierarchy was inverted: the background was brighter than the cards.
-    check("legibility: panels are painted from the page, not from black",
-          "var(--bg) 97%, var(--primary) 3%" not in layout
-          and "var(--page) 97%, var(--primary) 3%" in layout)
-    check("legibility: the stage is painted from the page",
-          "var(--page) 98%, var(--primary) 2%" in layout)
+    #
+    # The second half of that bug was subtler and survived the first fix:
+    # `--surface` was declared *identically* to `--page` (both 10% primary), so
+    # every card, tool output and modal body was painted the exact colour of
+    # the page behind it. The panels were not translucent — they were invisible,
+    # and the interface read as one flat sheet. The three steps have to be three
+    # different colours, and they have to be in order.
+    def _surface_alpha(var: str) -> float:
+        m = re.search(rf"--{var}: color-mix\(in srgb, var\(--primary\) (\d+)%",
+                      theme)
+        return int(m.group(1)) / 100 if m else 0.0
+
+    surf_a = _surface_alpha("surface")
+    surf2_a = _surface_alpha("surface-2")
+    check("legibility: the surface is a step above the page",
+          surf_a > page_a, f"surface {surf_a} vs page {page_a}")
+    check("legibility: the second surface is a step above the first",
+          surf2_a > surf_a, f"surface-2 {surf2_a} vs surface {surf_a}")
+    # And the step has to be big enough to see. 13% -> 20% is a 1.2:1 luminance
+    # ratio on the worst theme; anything under 1.1:1 is a step that is only
+    # there in the stylesheet.
+    for name, primary in themes.items():
+        page = _mix(primary, (0, 0, 0), page_a)
+        surf = _mix(primary, (0, 0, 0), surf_a)
+        check(f"legibility: {name} the surface is visibly above the page",
+              _ratio(surf, page) >= 1.1, f"{_ratio(surf, page):.2f}:1")
+
+    # Every panel is painted from the surface variables, not from an ad-hoc
+    # mix. The ad-hoc mixes were where the transparency came from: a
+    # `color-mix(in srgb, A 88%, B 4%)` sums to 92%, and CSS reads the missing
+    # 8% as alpha — so the top bar, the composer, the picker panels and the
+    # modal card were all literally see-through, and the matrix rain showed
+    # through them.
+    adhoc = [ln.strip() for ln in layout.splitlines()
+             if "background: color-mix(in srgb, var(--page)" in ln]
+    check("legibility: no panel is painted from an ad-hoc page mix",
+          not adhoc, f"{len(adhoc)}: {adhoc[:3]}")
+    # A `color-mix` whose two percentages do not sum to 100 is a translucent
+    # surface by accident. Nothing in the stylesheet should be one.
+    import re as _re
+    translucent = []
+    for fname in ("layout.css", "theme.css"):
+        for i, ln in enumerate((static / "css" / fname).read_text().splitlines(), 1):
+            for m in _re.finditer(r"color-mix\(in srgb, ([^;]+)\)", ln):
+                body = m.group(1)
+                if "transparent" in body:
+                    continue
+                pcts = [int(x) for x in _re.findall(r"(\d+)%", body)]
+                if len(pcts) == 2 and sum(pcts) != 100:
+                    translucent.append(f"{fname}:{i} {ln.strip()}")
+    check("legibility: no surface is accidentally translucent",
+          not translucent, f"{len(translucent)}: {translucent[:3]}")
+
     # The two remaining `--bg` surfaces are deliberate dark backdrops, not
     # panels: the modal scrim (which has to dim the page behind it) and the
     # screenshot well (which has to be darker than the picture it frames).
@@ -2352,11 +2400,189 @@ def test_legibility() -> None:
     # The ambient layers are atmosphere, not a veil. Scanlines were the single
     # biggest darkener in the interface.
     check("legibility: the scanlines are a hint, not a veil",
-          "opacity: 0.10;" in theme)
+          "opacity: 0.07;" in theme)
     check("legibility: the scanline stripe is lighter",
-          "color-mix(in srgb, var(--bg) 28%, transparent) 3px" in theme)
+          "color-mix(in srgb, var(--bg) 22%, transparent) 3px" in theme)
     check("legibility: the vignette does not swallow the edges",
-          "color-mix(in srgb, var(--bg) 32%, transparent) 100%" in theme)
+          "color-mix(in srgb, var(--bg) 24%, transparent) 100%" in theme)
+
+
+def test_web_system_theme() -> None:
+    """`system` has to work in the browser, not just in the terminal.
+
+    The TUI asks the terminal for its palette over OSC 4/10/11 — the terminal
+    is the thing painting the colours, so it is the authority. The web
+    front-end has no tty at all: it is a browser talking to a server, so the
+    OSC query returns nothing and `get_palette("system")` with no colours
+    silently returned the *green* palette. The theme was offered in the picker
+    and did nothing.
+
+    The colours are still on disk — omarchy's aether writes the generated
+    scheme to `~/.local/state/omarchy/current/theme/colors.toml` and renders it
+    into every terminal's config — so the fix is to read them from there. These
+    pin the reader, the merge, and the wiring into the harness.
+    """
+    from unittest import mock
+
+    from zimzilla import theme as theme_mod
+    from zimzilla.termcolors import (ANSI_SLOTS, _parse_scheme, desktop_colors,
+                                     parse_colors)
+    from zimzilla.theme import SYSTEM_THEME, get_palette
+
+    # ---- the parser, against a captured colors.toml ------------------------
+    # The real file, verbatim in shape: semantic keys, no `black`/`white`.
+    toml = (
+        'mode = "dark"\n'
+        'accent = "#757c96"\n'
+        'background = "#040615"\n'
+        'foreground = "#eff3ff"\n'
+        'red = "#988ea5"\n'
+        'yellow = "#cdf5ff"\n'
+        'green = "#a7c4da"\n'
+        'cyan = "#bfd9fc"\n'
+        'blue = "#757c96"\n'
+        'magenta = "#a7a5c6"\n'
+        'bright_red = "#aea2bf"\n'
+        'bright_cyan = "#d0f1ff"\n'
+    )
+    c = _parse_scheme(toml)
+    check("system-web: the background parses", c.bg == "#040615", repr(c.bg))
+    check("system-web: the foreground parses", c.fg == "#eff3ff", repr(c.fg))
+    check("system-web: the ANSI slots land on their own indices",
+          c.ansi.get(1) == "#988ea5" and c.ansi.get(6) == "#bfd9fc",
+          repr(c.ansi))
+    check("system-web: the bright slots land on 8..15",
+          c.ansi.get(9) == "#aea2bf" and c.ansi.get(14) == "#d0f1ff",
+          repr(c.ansi))
+    check("system-web: a key that is not a colour is ignored",
+          "mode" not in c.ansi and c.bg == "#040615")
+    check("system-web: garbage yields nothing rather than raising",
+          not _parse_scheme("not a theme file at all").any())
+
+    # ---- the terminal-config spellings ------------------------------------
+    # alacritty/kitty spell the slots `color0`..`color15`; ghostty spells them
+    # `palette = N=#rrggbb`. A theme directory has all of them, and the reader
+    # has to understand each or it silently drops half the palette.
+    kitty = "color0 #040615\ncolor1 #988ea5\ncolor8 #5c5d63\ncolor15 #f3f6ff\n"
+    k = _parse_scheme(kitty)
+    check("system-web: kitty's colorN spelling parses",
+          k.ansi.get(0) == "#040615" and k.ansi.get(8) == "#5c5d63"
+          and k.ansi.get(15) == "#f3f6ff", repr(k.ansi))
+    # A full sixteen-slot terminal config, which is what a theme directory
+    # actually holds — the merge test below needs all of them.
+    full_kitty = "".join(
+        f"color{i} #{'%02x' % (i * 16)}{'%02x' % (i * 16)}{'%02x' % (i * 16)}\n"
+        for i in range(16))
+    ghostty = "palette = 0=#040615\npalette = 3=#cdf5ff\npalette = 15=#f3f6ff\n"
+    g = _parse_scheme(ghostty)
+    check("system-web: ghostty's palette = N= spelling parses",
+          g.ansi.get(0) == "#040615" and g.ansi.get(3) == "#cdf5ff"
+          and g.ansi.get(15) == "#f3f6ff", repr(g.ansi))
+
+    # ---- the merge --------------------------------------------------------
+    # `colors.toml` has no `black`/`white`/`bright_black`/`bright_white` — it
+    # spells those `background`/`foreground`/`muted`/`bright_foreground`. The
+    # rendered terminal configs have all sixteen. Reading only the first file
+    # that answers leaves four slots to fall back on green, which is a palette
+    # that is half one theme and half another.
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        (d / "colors.toml").write_text(toml)
+        (d / "kitty.conf").write_text(full_kitty)
+        merged = desktop_colors(d)
+        check("system-web: the files are merged, not first-one-wins",
+              merged is not None and len(merged.ansi) == ANSI_SLOTS,
+              f"{len(merged.ansi) if merged else 0} slots")
+        check("system-web: the merge keeps the source's semantic keys",
+              merged.bg == "#040615" and merged.fg == "#eff3ff")
+        check("system-web: the merge fills the slots the source lacks",
+              merged.ansi.get(0) == "#000000" and merged.ansi.get(8) == "#808080",
+              repr(merged.ansi))
+        # The source wins where both have a slot: `colors.toml` is the
+        # generated scheme, the terminal config is a rendered copy of it.
+        check("system-web: the source wins over the rendered copy",
+              merged.ansi.get(1) == "#988ea5", repr(merged.ansi.get(1)))
+    # A directory with no theme in it is not an error, it is "no answer".
+    with tempfile.TemporaryDirectory() as td:
+        check("system-web: an empty theme dir yields None",
+              desktop_colors(Path(td)) is None)
+    check("system-web: a missing theme dir yields None",
+          desktop_colors(Path("/nonexistent/theme/dir")) is None)
+
+    # ---- the palette it produces ------------------------------------------
+    # The same mapping the TUI's `system_palette` uses, so the two front-ends
+    # agree on what `system` means.
+    colors = parse_colors(
+        b"\x1b]11;rgb:0404/0606/1515\x1b\\"
+        b"\x1b]10;rgb:efef/f3f3/ffff\x1b\\"
+        b"\x1b]4;1;rgb:9898/8e8e/a5a5\x1b\\"
+        b"\x1b]4;3;rgb:cdcd/f5f5/ffff\x1b\\"
+        b"\x1b]4;6;rgb:bfbf/d9d9/fcfc\x1b\\"
+        b"\x1b]4;8;rgb:5c5c/5d5d/6363\x1b\\")
+    pal = get_palette(SYSTEM_THEME, colors=colors)
+    check("system-web: the palette takes the terminal's background",
+          pal.bg == "#040615", pal.bg)
+    check("system-web: the palette takes the terminal's foreground",
+          pal.primary == "#eff3ff", pal.primary)
+    check("system-web: the palette takes the terminal's accent",
+          pal.accent == "#bfd9fc", pal.accent)
+    check("system-web: the palette takes the terminal's dim",
+          pal.dim == "#5c5d63", pal.dim)
+    # With no colours at all it still degrades to green rather than to a hole.
+    check("system-web: no colours degrades to the default palette",
+          get_palette(SYSTEM_THEME).primary == "#00ff41")
+
+    # ---- the wiring -------------------------------------------------------
+    # The harness has to *pass* the colours. `get_palette(cfg.theme)` with no
+    # `colors` is exactly the bug: `system` silently became green.
+    harness_src = (ROOT / "zimzilla" / "web" / "harness.py").read_text()
+    check("system-web: the harness reads the desktop palette",
+          "desktop_colors()" in harness_src)
+    check("system-web: the harness passes the colours to get_palette",
+          "get_palette(cfg.theme, colors=self.term_colors)" in harness_src)
+    check("system-web: a switch re-reads the desktop palette",
+          "if name == theme_mod.SYSTEM_THEME:" in harness_src)
+
+    # And the picker has to offer it. It was filtered out of the grid, so the
+    # one theme that is not a fixed palette was the one theme you could not
+    # click.
+    render = (ROOT / "zimzilla" / "web" / "static" / "js" / "render.js").read_text()
+    check("system-web: the picker offers system",
+          "state.themes.includes('system')" in render)
+    check("system-web: the system swatch is painted from the real palette",
+          "state.systemSwatch" in render)
+    check("system-web: the swatch colour travels in the state payload",
+          '"system_swatch"' in harness_src)
+    main_js = (ROOT / "zimzilla" / "web" / "static" / "js" / "main.js").read_text()
+    check("system-web: the client stores the swatch colour",
+          "systemSwatch: s.system_swatch" in main_js)
+    check("system-web: /theme system is in the palette menu",
+          "'/theme system'" in main_js)
+
+    # ---- end to end, through the harness ----------------------------------
+    from zimzilla.config import Config
+    from zimzilla.web.bus import EventBus
+    from zimzilla.web.harness import WebHarness
+
+    cfg = Config(api_key="test", model="stub", workdir=ROOT)
+    with mock.patch("zimzilla.web.harness.desktop_colors", return_value=colors):
+        h = WebHarness(cfg, EventBus())
+        res = h.set_theme("system")
+        check("system-web: switching to system succeeds", res["ok"], str(res))
+        check("system-web: the harness palette is the desktop's",
+              h.palette.primary == "#eff3ff", h.palette.primary)
+        check("system-web: the state payload carries the swatch",
+              h.state_payload().get("system_swatch") == "#eff3ff",
+              str(h.state_payload().get("system_swatch")))
+        # And switching away and back re-reads it, so a theme generator that
+        # re-themes the desktop while the server runs is followed.
+        h.set_theme("green")
+        check("system-web: switching away restores the curated palette",
+              h.palette.primary == "#00ff41", h.palette.primary)
+        h.set_theme("system")
+        check("system-web: switching back re-reads the desktop palette",
+              h.palette.primary == "#eff3ff", h.palette.primary)
 
 
 def test_first_turn_warmup() -> None:
@@ -2452,6 +2678,7 @@ def main() -> int:
         test_terminal_client,
         test_hunt_console,
         test_legibility,
+        test_web_system_theme,
         test_first_turn_warmup,
     ]
     for fn in tests:
