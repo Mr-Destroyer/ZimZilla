@@ -955,6 +955,47 @@ def test_a_free_pin_prices_at_zero() -> None:
                               "bbbb2222@glm-4.5-flash") == (0.0, 0.0))
 
 
+def test_a_cached_prompt_is_still_counted() -> None:
+    """A prompt served from cache must not read as zero input tokens.
+
+    Measured on the buyer's Anthropic bridge (``localhost:8377/v1/messages``):
+    a 4.8k-token prompt came back as ``input_tokens: 0`` with the real count in
+    ``cache_read_input_tokens``, so the web rail read ``in 0`` while the context
+    gauge read 4.8k and the cost line was computed from a zero prompt. The same
+    request on the proxy's Chat Completions side reported ``prompt_tokens``
+    correctly, which is what made it a harness bug rather than a proxy one.
+
+    Anthropic splits the prompt across three counters and ``input_tokens`` is
+    only the uncached remainder, so the prompt is the sum. This harness never
+    sends ``cache_control``, so on a genuine Anthropic route both cache counters
+    are absent and the sum is ``input_tokens`` unchanged.
+    """
+    from types import SimpleNamespace as NS
+
+    from zimzilla.agent import _prompt_tokens
+
+    check("tokens: a cache-hit prompt is not zero",
+          _prompt_tokens(NS(input_tokens=0, output_tokens=24,
+                            cache_read_input_tokens=4826)) == 4826,
+          str(_prompt_tokens(NS(input_tokens=0, output_tokens=24,
+                                cache_read_input_tokens=4826))))
+    check("tokens: a plain prompt is unchanged",
+          _prompt_tokens(NS(input_tokens=7834, output_tokens=19)) == 7834)
+    check("tokens: the split prompt is summed",
+          _prompt_tokens(NS(input_tokens=262, cache_read_input_tokens=64,
+                            cache_creation_input_tokens=10)) == 336)
+    check("tokens: no usage block is zero", _prompt_tokens(None) == 0)
+    check("tokens: an empty usage block is zero", _prompt_tokens(NS()) == 0)
+    # A usage object of an unexpected shape must not break a turn.
+    check("tokens: a junk usage block is zero",
+          _prompt_tokens(NS(input_tokens="lots")) == 0)
+    # A route that hands the usage block through as a dict reports the same
+    # three counters, and must be read the same way.
+    check("tokens: a dict usage block is read too",
+          _prompt_tokens({"input_tokens": 0, "cache_read_input_tokens": 4826})
+          == 4826)
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="zim-antseed-test-"))
     os.environ["ZIMZILLA_HOME"] = str(tmp / ".zimzilla")
@@ -986,6 +1027,7 @@ def main() -> int:
     test_chat_filter_keeps_video_and_image_out()
     test_sources_can_find_the_antseed_module()
     test_a_free_pin_prices_at_zero()
+    test_a_cached_prompt_is_still_counted()
 
     failed = [n for n, ok, _ in RESULTS if not ok]
     print()

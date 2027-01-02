@@ -249,6 +249,49 @@ def _retry_delay(e: Exception, attempt: int) -> float:
     return delay
 
 
+def _prompt_tokens(usage) -> int:
+    """The prompt size a usage block reports, under either accounting shape.
+
+    Anthropic splits the prompt across three counters: ``input_tokens`` is only
+    the part that was *not* served from cache, and the rest arrives as
+    ``cache_read_input_tokens`` / ``cache_creation_input_tokens``. Reading
+    ``input_tokens`` alone therefore under-reports the prompt by however much
+    of it was cached — and on a route that caches everything it reports **zero**
+    for a prompt of thousands of tokens.
+
+    Measured on AntSeed's buyer proxy (``localhost:8377``), whose Anthropic
+    bridge forwards the upstream OpenAI ``prompt_tokens`` split: a 4.8k-token
+    prompt came back as ``input_tokens: 0, cache_read_input_tokens: 4826``, so
+    the web rail read ``in 0`` while the context gauge read 4.8k, and the
+    session cost line was computed from a zero prompt. The same request on the
+    proxy's Chat Completions side reported ``prompt_tokens: 4826`` correctly.
+
+    Summing is safe on a genuine Anthropic route: this harness never sends
+    ``cache_control``, so both cache counters are absent there and the sum is
+    ``input_tokens`` unchanged. A route that does cache is *also* right to sum —
+    cached tokens are still prompt tokens, and Anthropic bills them at a
+    discount rather than not at all.
+
+    Never raises: a usage block of an unexpected shape must not break a turn.
+    """
+    if usage is None:
+        return 0
+    total = 0
+    for name in ("input_tokens", "cache_read_input_tokens",
+                 "cache_creation_input_tokens"):
+        try:
+            # A dict is accepted as well as an object: a route that hands the
+            # usage block through untouched (a proxy, a test stub) is still
+            # reporting the same three counters.
+            value = (usage.get(name) if isinstance(usage, dict)
+                     else getattr(usage, name, 0)) or 0
+        except Exception:  # noqa: BLE001 - a lookup must not break a turn
+            value = 0
+        if isinstance(value, (int, float)) and value > 0:
+            total += int(value)
+    return total
+
+
 def _has_visible_content(content) -> bool:
     """Whether a reply carried anything the operator can see or act on.
 
@@ -1992,7 +2035,7 @@ class Agent:
             # Flex, the estimate stayed 0 for the whole session and the gauge
             # read 0% while compaction was working.
             usage = getattr(final, "usage", None)
-            tin = getattr(usage, "input_tokens", 0) or 0 if usage is not None else 0
+            tin = _prompt_tokens(usage)
             tout = getattr(usage, "output_tokens", 0) or 0 if usage is not None else 0
             self._last_input_tokens = tin or self.history_tokens()
             if usage is not None:
@@ -3487,7 +3530,7 @@ class Agent:
 
         usage = getattr(msg, "usage", None)
         if usage is not None:
-            tin = getattr(usage, "input_tokens", 0) or 0
+            tin = _prompt_tokens(usage)
             tout = getattr(usage, "output_tokens", 0) or 0
             pin, pout = self._prices()
             cost = (tin / 1e6) * pin + (tout / 1e6) * pout
