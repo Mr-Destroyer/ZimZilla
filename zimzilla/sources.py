@@ -1431,6 +1431,25 @@ def catalog_price_for(base_url: str, model: str) -> tuple[float, float] | None:
             return None
         from . import agentrouter as ar_mod
         return ar_mod.price_for(model, cached)
+    if key == "antseed":
+        # AntSeed's ids are not what the estimate table knows: a free model is
+        # reached as ``<peerId>@<model>``, and the table has never heard of
+        # either half. Measured: a turn on ``d19ffae0…@gpt-oss-120b`` — a free
+        # seller, 0 in and 0 out — was billed $0.0089 because this branch did
+        # not exist and the estimate table answered DEFAULT_PRICE ($1/$3).
+        #
+        # The module's own `price_for` unwraps the pin and reads the peer's
+        # price, which is the only place that knows a free seller is free. A
+        # cold cache answers (0, 0) rather than None: every model this harness
+        # offers on AntSeed is a free one (``usable_free_models`` is what the
+        # picker and the default chooser both read), so falling through to the
+        # estimate table would bill a free model at DEFAULT_PRICE — the exact
+        # discrepancy this function exists to prevent.
+        cached = catalog_models(key)
+        if not cached:
+            return (0.0, 0.0)
+        from . import antseed as as_mod
+        return as_mod.price_for(model, cached)
     if key == "unrestricted":
         # NOT the NVIDIA case: this catalogue publishes real dollars per million
         # tokens, so a warm cache prices a model exactly and must be believed
@@ -2109,6 +2128,7 @@ def _gateway_module_map() -> dict:
     second copy is how they stop agreeing.
     """
     from . import aihubmix as ah_mod
+    from . import antseed as as_mod
     from . import beatapi as bp_mod
     from . import coarena as co_mod
     from . import crownllm as cl_mod
@@ -2139,6 +2159,17 @@ def _gateway_module_map() -> dict:
         "kenari": kn_mod, "sybil": sb_mod,
         "dashpacket": dp_mod, "nousai": ns_mod,
         "prismrouter": pt_mod, "agentrouter": ar_mod,
+        # AntSeed is not a hosted gateway and has no credential, but it answers
+        # the same calls this table exists to parameterise — `load_credentials`,
+        # `apply_to`, `set_current`, `active_endpoint`. It was missing from this
+        # map, and that one omission broke every path that goes through
+        # `_credential_module`: `switch_to` could not find a module to apply, so
+        # `/zim-antseed` and the web's upstream picker both refused with "the
+        # local AntSeed buyer is not running" while the buyer was answering, and
+        # `fetch_catalog_for_key` answered "no catalog for antseed" so the model
+        # picker had nothing to show. The TUI's own `/zim-antseed` worked only
+        # because `_gateway()` in the UI has its own table.
+        "antseed": as_mod,
     }
 
 

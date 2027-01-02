@@ -750,6 +750,20 @@ function renderModes(res) {
 }
 
 function renderModels(res) {
+  // `/models <source>` answers the same `kind` as `/model`, and is told apart
+  // by the `key` it carries. It is a *free* list for a named upstream, so it
+  // goes to the transcript with a heading that says so — painting it into the
+  // model panel would replace the picker's list with a filtered one and leave
+  // the operator unable to pick a paid model at all.
+  if (res.key) {
+    const label = (res.label || res.key).toUpperCase();
+    const lines = [`${label} — FREE MODELS`, ''];
+    for (const m of res.models || []) lines.push(`  ○ ${m}`);
+    if (!(res.models || []).length) lines.push('  (nothing free on this upstream)');
+    lines.push('', '  /model <name>');
+    R.appendMessage({ role: 'sys', text: lines.join('\n') });
+    return;
+  }
   // The panel is open: fill it with buttons. The transcript line is the
   // fallback for a `/model` typed at the prompt, where there is no panel to
   // paint into and the operator is reading the transcript.
@@ -1134,6 +1148,7 @@ const PALETTE_ITEMS = [
   { cmd: '/mode blackhat', desc: 'offensive doctrine' },
   { cmd: '/mode plan', desc: 'read-only' },
   { cmd: '/model', desc: 'show or switch the model' },
+  { cmd: '/models', desc: 'the free models of this upstream' },
   { cmd: '/source', desc: 'show or switch the upstream' },
   { cmd: '/effort', desc: 'how hard the model thinks' },
   { cmd: '/effort high', desc: 'think harder' },

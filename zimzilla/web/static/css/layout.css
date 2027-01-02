@@ -597,6 +597,12 @@
   font-size: 11px;
   color: var(--text-dim);
   padding: 2px 0;
+  /* The engine's system lines are multi-line by construction — `/model`,
+   * `/models` and `/source` all build a list with `\n` between rows. Without
+   * this the whole list collapses into one paragraph and the rows run together
+   * (`○ a ○ b ○ c`), which is what `/models` did before this line existed. */
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .msg-sys.warn { color: var(--amber); }
 .msg-sys.ok { color: var(--accent); }

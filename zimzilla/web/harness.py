@@ -737,6 +737,38 @@ class WebHarness:
         return {"ok": True, "kind": "source_models_live", "key": key,
                 "label": sources_mod.source_label(key), "models": ids}
 
+    def free_models_for(self, key: str) -> dict:
+        """`/models <key>` — the free models of an upstream. Blocking.
+
+        The TUI's ``/models`` answers this for every source; the web front-end
+        had no equivalent, so the only list it could show was the model panel's,
+        which is not filtered to free. This is the same fetch the TUI makes
+        (``sources.fetch_catalog_for_key``), so the two front-ends offer the same
+        list rather than two that drift.
+
+        Filtered on each model's own ``free`` flag, which every source module
+        that publishes prices defines. A module with no such flag is taken at
+        its word — its catalog function is already the free list (AntSeed's
+        ``usable_free_models``, Respan's free-only catalog).
+
+        Returns ``kind: "models"`` — the shape the client already renders — with
+        the free ids only. A source whose catalog cannot be read answers the
+        error rather than an empty list, because "nothing is free" and "the
+        gateway did not answer" are different facts.
+        """
+        key = (key or "").strip().lower()
+        if not key:
+            return {"ok": False, "error": "no source given"}
+        models, err = sources_mod.fetch_catalog_for_key(key)
+        if models is None:
+            return {"ok": False, "kind": "models", "key": key,
+                    "label": sources_mod.source_label(key),
+                    "error": err or "no catalog"}
+        free = [m.id for m in models if getattr(m, "free", True)]
+        return {"ok": True, "kind": "models", "key": key,
+                "label": sources_mod.source_label(key),
+                "current": "", "models": free}
+
     def save_source_key(self, key: str, token: str) -> dict:
         """Store a credential for *key*. Returns a result dict.
 
@@ -1319,6 +1351,30 @@ class WebHarness:
                         "current": session.cfg.model,
                         "models": list(models)}
             return self.set_model(session, args[0])
+        if cmd == "models":
+            # `/models [source]` — the free models of an upstream, fetched
+            # live. The TUI has had this command for every source; the web
+            # front-end did not, so the only way to see what an upstream
+            # actually offers for nothing was to open the model panel and read
+            # a list that is not filtered to free.
+            #
+            # The fetch is a network round-trip, so this answers a *pending*
+            # kind and the server runs the fetch off the event loop — the same
+            # shape `/compact` uses. `models_pending` is what the server
+            # dispatches on; the answer that follows is `kind: "models"`, which
+            # the client already knows how to render.
+            key = args[0].strip().lower() if args else ""
+            if not key:
+                key = sources_mod.active_key(session.cfg.base_url) or ""
+            if not key:
+                return {"ok": False, "error": (
+                    "this endpoint is not a known upstream — /source lists "
+                    "them, or name one: /models antseed")}
+            key = {"zro-moonmath": "moonmath", "zro-moonmatch": "moonmath",
+                   "zro": "moonmath"}.get(key, key)
+            if key not in sources_mod.BUILTIN_KEYS and key not in sources_mod.SOURCE_LABELS:
+                return {"ok": False, "error": f"unknown upstream: {key}"}
+            return {"ok": True, "kind": "models_pending", "key": key}
         if cmd == "source":
             if not args:
                 return {"ok": True, "kind": "sources",

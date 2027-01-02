@@ -262,6 +262,25 @@ class Model:
     peers: tuple[Peer, ...] = field(default_factory=tuple)
 
     @property
+    def chat(self) -> bool:
+        """Whether this entry can answer a chat turn.
+
+        AntSeed's catalog is not a chat catalog: measured on 2026-01-02 it
+        carried 388 free entries of which 269 were ``video``, 70 ``image``, 14
+        ``speech`` and only 35 ``text``. The picker and the default-model
+        chooser both need the text ones — a video model in a model picker is a
+        row that cannot answer, and ``default_free_pin`` picked
+        ``Kwai-Kolors/Kolors`` (an image model) the first time it was asked
+        without a preference, which would have made a fresh switch fail on the
+        first turn.
+
+        ``type`` is the field AntSeed publishes; an entry with no type at all
+        is treated as text, because the field is absent on older payloads and
+        refusing those would empty the list.
+        """
+        return (self.model_type or "text").lower() == "text"
+
+    @property
     def free_peers(self) -> tuple[Peer, ...]:
         return tuple(p for p in self.peers if p.free)
 
@@ -520,10 +539,17 @@ def cached_models() -> list[Model] | None:
 
 
 def cached_ids() -> list[str] | None:
+    """The cached catalog's chat model ids, without touching the network.
+
+    Filtered to :attr:`Model.chat` for the same reason
+    :func:`usable_free_models` is: this is what the model picker paints, and
+    AntSeed's catalog is mostly video and image entries. A picker full of
+    models that cannot answer a turn is worse than a short one.
+    """
     models = cached_models()
     if models is None:
         return None
-    return [m.id for m in models]
+    return [m.id for m in models if m.chat]
 
 
 def clear_cache() -> None:
@@ -544,11 +570,19 @@ def usable_free_models(base_url: str = "", **kw) -> tuple[list[Model] | None, st
     Identical to :func:`free_models` in practice — :meth:`Model.pin` returns a
     value exactly when a free peer exists — but stated separately so a caller
     cannot forget that a free model is useless here without a pinnable peer.
+
+    Filtered to :attr:`Model.chat` as well. AntSeed's catalog is not a chat
+    catalog: of 388 free entries measured on 2026-01-02, 269 were video, 70
+    image and 14 speech, leaving 35 text. Every caller of this function is
+    choosing a model to *talk to* — the picker, `/models antseed`, and
+    :func:`default_free_pin` — so a video model in that list is a row that
+    cannot answer, and the default chooser picked an image model the first time
+    it ran without a preference.
     """
     models, err = free_models(base_url, **kw)
     if models is None:
         return None, err
-    return [m for m in models if m.pin()], ""
+    return [m for m in models if m.pin() and m.chat], ""
 
 
 def free_model_ids(base_url: str = "", **kw) -> tuple[list[str] | None, str]:
@@ -577,11 +611,23 @@ def free_model_ids(base_url: str = "", **kw) -> tuple[list[str] | None, str]:
 #: twice and the lowest (``qwen2.5-coder-7b``, trust 28.6) returned 200 twice.
 #: A name here that has since gone away simply falls through to the ranking in
 #: :func:`default_free_pin`, so a stale entry costs one dictionary lookup.
+#:
+#: Re-measured 2026-01-02: the four names above had all left the network, and
+#: the fallback then picked ``Kwai-Kolors/Kolors`` — an *image* model — which is
+#: what :attr:`Model.chat` now prevents. The list below is what answered 200
+#: through the shared gateway on that date, highest-trust free seller first.
 PREFERRED_FREE_MODELS = (
-    "nemotron-120b-free",
-    "nemotron-3-ultra-free",
-    "glm-4.5-flash",
-    "qwen2.5-coder-7b",
+    "gpt-oss-120b",
+    "google-gemma-4-31b-it",
+    "google-gemma-4-26b-a4b-it",
+    "mistral-small-3-2-24b-instruct",
+    "nvidia-nemotron-3-5-lightning-30b-a3b",
+    "qwen3-235b-instruct",
+    "llama-3.1-8b",
+    "mistral-nemo",
+    "gemma-4-e4b",
+    "glm-5.3-flash",
+    "deepseek-v4-flash",
 )
 
 

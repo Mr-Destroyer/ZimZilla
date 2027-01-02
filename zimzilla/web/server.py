@@ -336,6 +336,8 @@ class WebServer:
                                   "command": text, "result": result})
             if result.get("kind") == "compact_pending":
                 asyncio.create_task(self._compact(session))
+            if result.get("kind") == "models_pending":
+                asyncio.create_task(self._models(ws, lock, result.get("key") or ""))
             return None
 
         if op == "cancel":
@@ -570,6 +572,24 @@ class WebServer:
         await self._send(ws, lock=lock, payload={"type": "error",
                               "message": f"unknown op: {op}"})
         return None
+
+    async def _models(self, ws, lock, key: str) -> None:
+        """`/models <key>` — the free catalog, fetched off the event loop.
+
+        The command answers `models_pending` because the fetch is a network
+        round-trip; this is the answer that follows. It is sent as a
+        `command_result` with `kind: "models"`, which is the shape the client
+        already renders for `/model` — so the transcript line and the panel both
+        work without a new renderer.
+        """
+        try:
+            result = await asyncio.to_thread(self.harness.free_models_for, key)
+        except Exception as e:  # noqa: BLE001 - a failed fetch is a message
+            result = {"ok": False, "kind": "models", "key": key,
+                      "error": f"{type(e).__name__}: {e}"}
+        await self._send(ws, lock=lock, payload={
+            "type": "command_result", "command": f"/models {key}",
+            "result": result})
 
     async def _compact(self, session) -> None:
         self.harness.publish(session, {"type": "compacting",

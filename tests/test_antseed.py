@@ -840,6 +840,121 @@ def test_no_key_is_echoed(tmp) -> None:
           a.NO_KEY_PLACEHOLDER)
 
 
+def test_chat_filter_keeps_video_and_image_out() -> None:
+    """The catalog is mostly not chat: the picker must not offer a video model.
+
+    Measured on the live network 2026-01-02: 388 free entries, of which 269
+    were ``video``, 70 ``image``, 14 ``speech`` and 35 ``text``. Before
+    :attr:`Model.chat` existed, ``default_free_pin`` picked
+    ``Kwai-Kolors/Kolors`` — an image model — so a fresh switch landed on
+    something that cannot answer a turn.
+    """
+    from zimzilla import antseed as a
+
+    catalog = {"object": "list", "data": [
+        {"id": "a-video", "type": "video",
+         "peers": [{"peerId": "p1", "inputUsdPerMillion": 0,
+                    "outputUsdPerMillion": 0,
+                    "effectiveReputationScore": 90}]},
+        {"id": "an-image", "type": "image",
+         "peers": [{"peerId": "p2", "inputUsdPerMillion": 0,
+                    "outputUsdPerMillion": 0,
+                    "effectiveReputationScore": 90}]},
+        {"id": "a-speech", "type": "speech",
+         "peers": [{"peerId": "p3", "inputUsdPerMillion": 0,
+                    "outputUsdPerMillion": 0,
+                    "effectiveReputationScore": 90}]},
+        {"id": "a-text", "type": "text",
+         "peers": [{"peerId": "p4", "inputUsdPerMillion": 0,
+                    "outputUsdPerMillion": 0,
+                    "effectiveReputationScore": 70}]},
+        {"id": "no-type",
+         "peers": [{"peerId": "p5", "inputUsdPerMillion": 0,
+                    "outputUsdPerMillion": 0,
+                    "effectiveReputationScore": 70}]},
+    ]}
+    a.clear_cache()
+    with mock.patch("urllib.request.urlopen", _stub_urlopen(catalog)):
+        usable, err = a.usable_free_models(use_cache=False)
+    ids = [m.id for m in (usable or [])]
+    check("chat: a video model is not offered", "a-video" not in ids, str(ids))
+    check("chat: an image model is not offered", "an-image" not in ids, str(ids))
+    check("chat: a speech model is not offered", "a-speech" not in ids, str(ids))
+    check("chat: a text model is offered", "a-text" in ids, str(ids))
+    check("chat: an entry with no type is treated as text",
+          "no-type" in ids, str(ids))
+
+    # The default chooser must land on a text model even when a higher-trust
+    # video seller is on the network — that is the exact shape that produced
+    # the image-model default.
+    a.clear_cache()
+    with mock.patch("urllib.request.urlopen", _stub_urlopen(catalog)):
+        pin = a.default_free_pin(use_cache=False)
+    check("chat: the default pin is a text model",
+          pin is not None and pin.split("@")[1] in ("a-text", "no-type"),
+          str(pin))
+
+    # cached_ids is what the picker paints, so it is filtered too.
+    a.clear_cache()
+    with mock.patch("urllib.request.urlopen", _stub_urlopen(catalog)):
+        a.fetch_models(use_cache=False)
+    cached = a.cached_ids() or []
+    check("chat: cached_ids excludes the non-chat entries",
+          "a-video" not in cached and "an-image" not in cached
+          and "a-text" in cached, str(cached))
+
+
+def test_sources_can_find_the_antseed_module() -> None:
+    """`_credential_module` must resolve antseed, or every path breaks.
+
+    The omission was one line in ``_gateway_module_map`` and it broke three
+    things at once: ``switch_to`` could not find a module to apply, so
+    ``/zim-antseed`` and the web's upstream picker both refused with "the local
+    AntSeed buyer is not running" while the buyer was answering;
+    ``fetch_catalog_for_key`` answered "no catalog for antseed", so the model
+    picker had nothing to show; and ``catalog_price_for`` fell through to the
+    estimate table and billed a free model at DEFAULT_PRICE.
+    """
+    from zimzilla import sources as s
+
+    check("sources: _credential_module resolves antseed",
+          s._credential_module("antseed") is not None)
+    check("sources: _gateway_module resolves antseed",
+          s._gateway_module("antseed") is not None)
+    check("sources: antseed still needs no credential",
+          s._has_credential("antseed") is True)
+
+
+def test_a_free_pin_prices_at_zero() -> None:
+    """A free AntSeed model must not be billed at DEFAULT_PRICE.
+
+    Measured: a turn on ``d19ffae0…@gpt-oss-120b`` — a free seller, 0 in and
+    0 out — showed $0.0089 in the web telemetry, because ``catalog_price_for``
+    had no AntSeed branch and the estimate table answered $1/$3 for an id it
+    had never heard of.
+    """
+    from zimzilla import antseed as a, sources as s
+
+    a.clear_cache()
+    with mock.patch("urllib.request.urlopen", _stub_urlopen()):
+        a.fetch_models(use_cache=False)
+    # The catalog is warm now, so the price comes from the peer, not the table.
+    check("price: a pinned free model prices at zero through sources",
+          s.catalog_price_for("http://localhost:8377",
+                              "bbbb2222@glm-4.5-flash") == (0.0, 0.0),
+          str(s.catalog_price_for("http://localhost:8377",
+                                  "bbbb2222@glm-4.5-flash")))
+    check("price: a bare free model prices at zero through sources",
+          s.catalog_price_for("http://localhost:8377",
+                              "glm-4.5-flash") == (0.0, 0.0))
+    # A cold cache must not fall through to the estimate table either: every
+    # model this harness offers on AntSeed is a free one.
+    a.clear_cache()
+    check("price: a cold cache answers zero, not the estimate table",
+          s.catalog_price_for("http://localhost:8377",
+                              "bbbb2222@glm-4.5-flash") == (0.0, 0.0))
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="zim-antseed-test-"))
     os.environ["ZIMZILLA_HOME"] = str(tmp / ".zimzilla")
@@ -868,6 +983,9 @@ def main() -> int:
     test_selection_file_is_shared()
     test_price_for_unwraps_a_pin()
     test_no_key_is_echoed(tmp)
+    test_chat_filter_keeps_video_and_image_out()
+    test_sources_can_find_the_antseed_module()
+    test_a_free_pin_prices_at_zero()
 
     failed = [n for n, ok, _ in RESULTS if not ok]
     print()
